@@ -1,30 +1,45 @@
+<div align="center">
+
+<img src="assets/icon.png" width="96" alt="ASEAT icon">
+
 # ASEAT
 
-**Another Shitty Electron Agent Terminal.** A Windows app that runs many [Claude Code](https://claude.com/claude-code) and [Codex](https://github.com/openai/codex) sessions side by side, on your PC and on a Linux VPS, and shows which ones need you.
+**Another Shitty Electron Agent Terminal**
 
-Each session is the real CLI in a real terminal, so everything it can do still works.
+Run many Claude Code and Codex sessions side by side, on your PC and on a Linux VPS,<br>and see at a glance which ones need you.
 
-> **Status:** a personal project, shared as it is. There is no installer, and only Windows is supported.
+![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4) ![Node.js 22.12 or newer](https://img.shields.io/badge/Node.js-22.12%2B-5FA04E?logo=nodedotjs&logoColor=white) [![MIT license](https://img.shields.io/badge/license-MIT-d97757)](LICENSE)
 
-## What it does
+[Features](#features) · [Install](#install) · [VPS](#using-a-vps) · [Shortcuts](#shortcuts) · [Good to know](#good-to-know-before-you-use-it)
 
-- **Many sessions in one window:** single or grid view, and boards that group sessions.
-- **Status at a glance:** working, needs you, done or error, with notifications and a shortcut to the next session that needs you.
-- **Sessions keep running** when you close the window. VPS sessions run in tmux, so they also survive your PC sleeping.
-- **VPS sessions** over plain ssh. Drag over text in one to copy it to your PC's clipboard.
-- **Agents can work together:** they can see, message and start each other with `atctl`, and get a note when two of them edit the same file.
-- **Files, Git and usage** panels, clickable paths and links, and git worktrees per session.
-- **Profiles:** several Claude or Codex logins, each with its own settings, plugins and skills.
-- **Teams (optional):** see what teammates' agents are working on, through a small hub you host yourself.
+</div>
+
+## Features
+
+| Feature | What you get |
+|---|---|
+| 🖥️ **Many sessions, one window** | Single or grid view, plus boards to group sessions. Each one is the real CLI in a real terminal. |
+| 🔔 **See who needs you** | Every session shows if it's working, done, stuck on an error or waiting for you. Get notified, or jump to it with a shortcut. |
+| 🔄 **Sessions keep running** | Close the window and your agents carry on. Open it again and they're still there. |
+| ☁️ **VPS sessions** | Run agents on your server over plain ssh. They keep going while your PC sleeps. |
+| 🤝 **Agents that work together** | They can message and start each other, and get a note when two of them edit the same file. |
+| 🌿 **Git built in** | Changes, commits and GitHub in a side panel, and an optional worktree for each session. |
+| 📁 **Files and links** | Browse, drag and drop files, and click any path or link an agent prints. |
+| 👤 **Profiles** | Several Claude or Codex logins, each with its own settings, plugins and skills. |
+| 📊 **Usage** | See your plan limits and each session's usage while you work. |
+| 👥 **Teams** (optional) | See what teammates' agents are working on, through a small hub you host yourself. |
 
 ## Install
+
+> [!NOTE]
+> This is a personal project, shared as it is. There is no installer, and it only runs on Windows.
 
 You need:
 
 - Windows 10 or 11
 - [Node.js](https://nodejs.org) 22.12 or newer
 - [Git for Windows](https://git-scm.com/download/win), including Git Bash
-- Claude Code or Codex, installed and logged in
+- [Claude Code](https://claude.com/claude-code) or [Codex](https://github.com/openai/codex), installed and logged in
 
 ```sh
 git clone https://github.com/bear102/aseat.git
@@ -43,20 +58,22 @@ The VPS needs `tmux`, `git`, `node`, and Claude Code or Codex. In **Settings > V
 
 Local Claude sessions can then use the VPS through the `atvps` command. You can turn that off in Settings.
 
+To copy text from a VPS session, drag over it: it goes to your PC's clipboard.
+
 ## Shortcuts
 
 | Keys | Action |
 |---|---|
-| Ctrl+Shift+N / V | New agent on this PC / on the VPS |
-| Ctrl+Shift+T | New PowerShell terminal |
-| Ctrl+Shift+J | Next session that needs you |
-| Ctrl+Shift+U | Next unread session |
-| Ctrl+Shift+L | Single / grid view |
-| Ctrl+Shift+B | Broadcast a message to several sessions |
-| Ctrl+Shift+G | Git panel |
-| Ctrl+Shift+I | Notifications |
-| Ctrl+1 to 9, Ctrl+Tab | Switch session |
-| Ctrl+Shift+PageUp / PageDown | Switch board |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> / <kbd>V</kbd> | New agent on this PC / on the VPS |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> | New PowerShell terminal |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>J</kbd> | Next session that needs you |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd> | Next unread session |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> | Single / grid view |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> | Broadcast a message to several sessions |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> | Git panel |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>I</kbd> | Notifications |
+| <kbd>Ctrl</kbd>+<kbd>1</kbd> to <kbd>9</kbd>, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> | Switch session |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>PageUp</kbd> / <kbd>PageDown</kbd> | Switch board |
 
 ## Good to know before you use it
 
