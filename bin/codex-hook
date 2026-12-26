@@ -1,0 +1,22 @@
+#!/bin/sh
+# Status signals from Codex on the VPS (the app installs this in ~/.aseat/bin).
+#   codex-hook <EventName>      Codex hook, payload JSON on stdin
+#   codex-hook notify '<json>'  Codex notify (turn finished), for when the hooks aren't trusted
+# Appends "<session>\t<event>\t<payload>" to events.log, which the app follows. Prints nothing.
+[ -n "$AT_SESSION_ID" ] || exit 0
+log="$HOME/.aseat/events.log"
+event=$1
+if [ "$event" = notify ]; then
+  case "$2" in *'"type":"agent-turn-complete"'*) ;; *) exit 0 ;; esac
+  id=$(printf '%s' "$2" | tr -d '\r\n' | sed -n 's/.*"thread-id":"\([0-9a-f-]*\)".*/\1/p')
+  event=codex-turn-complete
+  x="{\"session_id\":\"$id\"}"
+  [ -n "$id" ] || x='{}'
+else
+  # The fields we need come first, so a cut-off payload is fine. Read the rest so Codex's write doesn't fail.
+  x=$(head -c 4000 | tr -d '\r\n\t')
+  cat > /dev/null
+  if [ "$event" = SessionStart ] && [ "$(stat -c%s "$log" 2>/dev/null || echo 0)" -gt 5000000 ]; then : > "$log"; fi
+fi
+printf '%s\t%s\t%s\n' "$AT_SESSION_ID" "$event" "$x" >> "$log"
+exit 0

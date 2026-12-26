@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# atvps: use the VPS from a local agent session (started by ASEAT).
+# Connection comes from the app's settings via env: AT_VPS_HOST, AT_VPS_KEY, AT_VPS_BASE.
+set -u
+HOST="${AT_VPS_HOST:-vps}"; KEY="${AT_VPS_KEY:-}"; BASE="${AT_VPS_BASE:-/root/projects}"
+SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15)
+[ -n "$KEY" ] && SSH+=(-i "$KEY" -o IdentitiesOnly=yes)
+SSH+=("$HOST")
+q() { printf "%q" "$1"; }
+die() { echo "atvps: $*" >&2; exit 1; }
+TASKS='~/.aseat/tasks'
+# GitHub login from ASEAT, if the user turned it on for the VPS (git ignores the include when it's not there).
+GH='export PATH="$HOME/.aseat/github/bin:$PATH" GIT_CONFIG_PARAMETERS="'\''include.path=$HOME/.aseat/github/gitconfig'\''"; '
+
+usage() { cat <<'EOF'
+atvps: run things on the VPS
+  atvps check                         connection, CPU/RAM/disk, tools, running tasks
+  atvps run [-d DIR] "<command>"      run a command and wait for it (DIR on the VPS, default: home)
+  atvps task NAME [-d DIR] "<cmd>"    start a long job in tmux; returns at once (survives disconnects)
+  atvps claude NAME [-d DIR] "<prompt>"  start Claude on the VPS as a background job on branch vps/NAME
+  atvps status [NAME]                 list jobs, or show one job's state
+  atvps logs NAME [-f]                show a job's output (-f to follow)
+  atvps kill NAME                     stop a job
+  atvps push LOCAL_DIR [REMOTE_DIR]   push the local git branch to origin, then clone/pull it on the VPS
+  atvps pull REMOTE_DIR [LOCAL_DIR]   fetch the VPS branch back (VPS pushes to origin, local fetches)
+  atvps put LOCAL_PATH REMOTE_PATH    copy a file/folder to the VPS (scp)
+  atvps get REMOTE_PATH LOCAL_PATH    copy a file/folder from the VPS
+  atvps hub install|invite NAME|revoke NAME|members|status|logs|uninstall
+                                      host a team hub so teammates' agents see each other's work
+EOF
+}
+
+dirflag() { DIR=""; if [ "${1:-}" = "-d" ]; then DIR="$2"; shift 2; fi; REST=("$@"); }
+cdpart() { [ -n "$DIR" ] && printf 'mkdir -p %s && cd %s && ' "$(q "$DIR")" "$(q "$DIR")"; }
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  check)
+    "${SSH[@]}" 'echo "host: $(hostname)  cpus: $(nproc)  ram: $(free -g | awk "/Mem/{print \$2}")G  disk free: $(df -h / | awk "NR==2{print \$4}")  load: $(cut -d" " -f1-3 /proc/loadavg)";
+      for c in git tmux node python3 claude codex docker; do printf "%s=%s " $c "$(command -v $c >/dev/null && echo ok || echo -)"; done; echo;
+      echo "jobs:"; tmux ls 2>/dev/null | grep "^job-" || echo "  (none)"' || die "can't reach $HOST over ssh" ;;
+  run)
+    dirflag "$@"; [ ${#REST[@]} -gt 0 ] || die 'usage: atvps run [-d DIR] "<command>"'
+    "${SSH[@]}" "$GH$(cdpart)${REST[*]}" ;;
+  task)
+    name="${1:?usage: atvps task NAME [-d DIR] \"<cmd>\"}"; shift; dirflag "$@"
+    [ ${#REST[@]} -gt 0 ] || die 'missing command'
+    script="${GH}mkdir -p $TASKS; $(cdpart)( ${REST[*]} ) > $TASKS/$name.log 2>&1; echo \"exit \$?\" > $TASKS/$name.exit"
+    "${SSH[@]}" "mkdir -p $TASKS && rm -f $TASKS/$name.exit && tmux new-session -d -s job-$(q "$name") $(q "bash -lc $(q "$script")")" \
+      && echo "started job '$name' on the VPS. Check: atvps status $name / atvps logs $name" ;;
+  claude)
+    name="${1:?usage: atvps claude NAME [-d DIR] \"<prompt>\"}"; shift; dirflag "$@"
+    [ ${#REST[@]} -gt 0 ] || die 'missing prompt'
+    [ -n "$DIR" ] || DIR="$BASE/$name"
+    prompt="${REST[*]}"$'\n\n---\nWork on git branch vps/'"$name"' if this is a git repo. Commit when done and push if a remote exists. End with a short summary of what you did.'
+    "${SSH[@]}" "mkdir -p $TASKS $(q "$DIR") && cat > $TASKS/$name.prompt" <<<"$prompt" || die "upload failed"
+    script="${GH}cd $(q "$DIR") && { git rev-parse --git-dir >/dev/null 2>&1 && git checkout -q -B vps/$name; true; } && claude -p --permission-mode acceptEdits --allowedTools 'Bash(git:*)' 'Bash(npm:*)' 'Bash(npx:*)' 'Bash(node:*)' 'Bash(python3:*)' 'Bash(pip:*)' 'Bash(ls:*)' 'Bash(cat:*)' 'Bash(mkdir:*)' 'Bash(cp:*)' 'Bash(mv:*)' 'Bash(make:*)' 'Bash(cargo:*)' 'Bash(go:*)' < $TASKS/$name.prompt > $TASKS/$name.log 2>&1; echo \"exit \$?\" > $TASKS/$name.exit"
+    "${SSH[@]}" "rm -f $TASKS/$name.exit && tmux new-session -d -s job-$(q "$name") $(q "bash -lc $(q "$script")")" \
+      && echo "started VPS Claude job '$name' in $DIR (branch vps/$name). Check: atvps status $name / atvps logs $name" ;;
+  status)
+    if [ -n "${1:-}" ]; then
+      "${SSH[@]}" "if tmux has-session -t job-$(q "$1") 2>/dev/null; then echo running; elif [ -f $TASKS/$1.exit ]; then echo \"finished (\$(cat $TASKS/$1.exit))\"; else echo unknown; fi; echo '--- last lines:'; tail -n 15 $TASKS/$1.log 2>/dev/null"
+    else
+      "${SSH[@]}" "echo running:; tmux ls 2>/dev/null | grep '^job-' | sed 's/^job-/  /; s/:.*//' ; echo finished:; for f in $TASKS/*.exit; do [ -f \"\$f\" ] && echo \"  \$(basename \$f .exit): \$(cat \$f)\"; done; true"
+    fi ;;
+  logs)
+    name="${1:?usage: atvps logs NAME [-f]}"
+    if [ "${2:-}" = "-f" ]; then "${SSH[@]}" "tail -n 50 -f $TASKS/$name.log"; else "${SSH[@]}" "cat $TASKS/$name.log"; fi ;;
+  kill)
+    name="${1:?usage: atvps kill NAME}"; "${SSH[@]}" "tmux kill-session -t job-$(q "$name") && echo stopped" ;;
+  push)
+    local_dir="${1:?usage: atvps push LOCAL_DIR [REMOTE_DIR]}"; remote_dir="${2:-$BASE/$(basename "$(cd "$local_dir" && pwd)")}"
+    branch="$(git -C "$local_dir" rev-parse --abbrev-ref HEAD)" || die "not a git repo: $local_dir"
+    url="$(git -C "$local_dir" remote get-url origin 2>/dev/null)" || die "no 'origin' remote; use: atvps put $local_dir $remote_dir"
+    git -C "$local_dir" push -q -u origin "$branch" || die "git push failed"
+    "${SSH[@]}" "${GH}if [ -d $(q "$remote_dir")/.git ]; then cd $(q "$remote_dir") && git fetch -q origin && git checkout -q $(q "$branch") && git pull -q --ff-only; else git clone -q -b $(q "$branch") $(q "$url") $(q "$remote_dir"); fi && echo \"VPS: $remote_dir on $branch at \$(git -C $(q "$remote_dir") log -1 --format=%h)\"" ;;
+  pull)
+    remote_dir="${1:?usage: atvps pull REMOTE_DIR [LOCAL_DIR]}"; local_dir="${2:-.}"
+    rbranch="$("${SSH[@]}" "${GH}cd $(q "$remote_dir") && git rev-parse --abbrev-ref HEAD && git push -q -u origin HEAD 2>&1 >/dev/null | tail -1")" || die "VPS push failed"
+    rbranch="$(echo "$rbranch" | head -1)"
+    git -C "$local_dir" fetch -q origin "$rbranch" && echo "fetched origin/$rbranch. Review: git -C $local_dir log ..origin/$rbranch  /  merge: git -C $local_dir merge origin/$rbranch" ;;
+  put)
+    src="${1:?usage: atvps put LOCAL REMOTE}"; dst="${2:?usage: atvps put LOCAL REMOTE}"
+    scp -r -o BatchMode=yes ${KEY:+-i "$KEY" -o IdentitiesOnly=yes} "$src" "$HOST:$dst" ;;
+  get)
+    src="${1:?usage: atvps get REMOTE LOCAL}"; dst="${2:?usage: atvps get REMOTE LOCAL}"
+    scp -r -o BatchMode=yes ${KEY:+-i "$KEY" -o IdentitiesOnly=yes} "$HOST:$src" "$dst" ;;
+  hub)
+    # Team hub (hub/hub.js): host it on this VPS so teammates' ASEATs share what their agents do.
+    sub="${1:-status}"; shift || true
+    HD='~/.aseat-hub'
+    case "$sub" in
+      install)
+        port="${1:-7433}"; pub="${2:-}"; hd="$(dirname "$0")/../hub"
+        [ -f "$hd/hub.js" ] || die "hub/hub.js not found next to atvps"
+        "${SSH[@]}" "mkdir -p $HD && chmod 700 $HD && cat > $HD/hub.js" < "$hd/hub.js" || die "upload failed"
+        tr -d '\r' < "$hd/install.sh" | "${SSH[@]}" "bash -s $(q "$port") $(q "$pub")" || die "install failed"
+        echo "next: atvps hub invite NAME   (one per teammate, you too; paste it in Settings > Team)" ;;
+      invite) [ -n "${1:-}" ] || die "usage: atvps hub invite NAME"; "${SSH[@]}" "node $HD/hub.js invite $(q "$1")" ;;
+      revoke) [ -n "${1:-}" ] || die "usage: atvps hub revoke NAME"; "${SSH[@]}" "node $HD/hub.js revoke $(q "$1")" ;;
+      members) "${SSH[@]}" "node $HD/hub.js members" ;;
+      status) "${SSH[@]}" "systemctl is-active aseat-hub; cat $HD/config.json 2>/dev/null; echo" ;;
+      logs) "${SSH[@]}" "journalctl -u aseat-hub -n 50 --no-pager" ;;
+      uninstall) "${SSH[@]}" "systemctl disable --now aseat-hub 2>/dev/null; rm -f /etc/systemd/system/aseat-hub.service; rm -rf $HD; echo removed" ;;
+      *) die "usage: atvps hub install [PORT] [PUBLIC_HOST] | invite NAME | revoke NAME | members | status | logs | uninstall" ;;
+    esac ;;
+  ssh) exec ssh -t ${KEY:+-i "$KEY" -o IdentitiesOnly=yes} "$HOST" ;;
+  *) usage ;;
+esac

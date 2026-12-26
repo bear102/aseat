@@ -1,0 +1,217 @@
+#!/usr/bin/env node
+// atctl: see and message the other agent sessions running in ASEAT.
+// Reads %APPDATA%\aseat\peers.json (written by the app); `send` goes through the app's pipe.
+const fs = require('fs');
+const net = require('net');
+const os = require('os');
+const path = require('path');
+
+const me = process.env.AT_SESSION_ID || null;
+const REMOTE = process.env.AT_REMOTE === '1'; // running on the VPS: talk to the app through ~/.aseat
+const RDIR = path.join(os.homedir(), '.aseat');
+const file = REMOTE ? path.join(RDIR, 'peers.json')
+  : path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'aseat', 'peers.json');
+const [cmd = 'list', ...rest] = process.argv.slice(2);
+
+function load() {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')).sessions || []; }
+  catch { console.error('atctl: ASEAT is not running (no peers.json)'); process.exit(1); }
+}
+function find(list, q) {
+  const want = String(q).toLowerCase(), byId = list.find((x) => x.id === q);
+  const hits = byId ? [byId] : list.filter((x) => [x.name, ...(x.aliases || [])].some((n) => n.toLowerCase() === want)); // aliases: earlier names
+  if (hits.length > 1) { console.error(`atctl: "${q}" fits ${hits.length} sessions. Use an id: ${hits.map((x) => `${x.id} ("${x.name}" in ${x.cwd})`).join(', ')}`); process.exit(1); }
+  const s = hits[0] || list.filter((x) => x.name.toLowerCase().includes(String(q).toLowerCase()))[0];
+  if (!s) { console.error(`atctl: no session matching "${q}". Try: atctl list`); process.exit(1); }
+  return s;
+}
+const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'now' : m < 60 ? `${m}m` : `${Math.round(m / 60)}h`; };
+const cut = (s, n) => (s && s.length > n ? s.slice(0, n - 1) + '…' : s || '');
+
+function spawnArgs(argv) {
+  const usage = (m) => { console.error(`atctl spawn: ${m} (see: atctl help)`); process.exit(1); };
+  const p = {}, words = [];
+  for (let i = 0; i < argv.length; i++) {
+    const [, f, v] = /^(--[a-z]+)=(.*)$/s.exec(argv[i]) || [null, argv[i]];
+    const val = () => { const x = v ?? argv[++i]; if (!x) usage(`${f} needs a value`); return x; };
+    if (words.length) { // the task
+      if (/^--(agent|name|dir|file|worktree|vps)$/.test(f)) usage(`put ${f} before the task (or -- before a task that contains it)`);
+      words.push(argv[i]);
+    }
+    else if (f === '--agent' || f === '-a') p.agent = val();
+    else if (f === '--name' || f === '-n') p.name = val();
+    else if (f === '--dir' || f === '-d') p.dir = val();
+    else if (f === '--file' || f === '-f') p.file = val();
+    else if (f === '--worktree' || f === '-w') p.worktree = true;
+    else if (f === '--vps') p.vps = true;
+    else if (f === '--') { words.push(...argv.slice(i + 1)); break; }
+    else if (/^-./.test(argv[i])) usage(`unknown option ${argv[i]}`);
+    else words.push(argv[i]);
+  }
+  if (!p.agent && ['claude', 'codex', 'powershell'].includes(words[0])) p.agent = words.shift(); // atctl spawn codex "..."
+  p.prompt = words.join(' ');
+  if (p.file) {
+    if (p.prompt) usage('give the task as text or with --file, not both');
+    try { p.prompt = fs.readFileSync(p.file === '-' ? 0 : p.file, 'utf8').replace(/^\uFEFF/, ''); } catch (e) { usage(`can't read ${p.file}: ${e.message}`); }
+    if (!p.prompt.trim()) usage(`${p.file} is empty`);
+    delete p.file;
+  }
+  // Relative folders are relative to where the command runs (for --vps from the PC: a path on the VPS).
+  if (p.dir && !(p.vps && !REMOTE)) p.dir = path.resolve(p.dir);
+  return p;
+}
+// Ask the app: through its pipe on the PC, or events.log + replies/<nonce> on the VPS (it tails the log over ssh).
+function callApp(event, payload, wait, done) {
+  if (REMOTE) {
+    const nonce = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    fs.appendFileSync(path.join(RDIR, 'events.log'), `${me}\t${event}\t${JSON.stringify({ ...payload, nonce })}\n`);
+    const rf = path.join(RDIR, 'replies', nonce), limit = Date.now() + wait;
+    const poll = () => {
+      let r = null;
+      try { r = JSON.parse(fs.readFileSync(rf, 'utf8')); fs.unlinkSync(rf); } catch {}
+      if (r) return done(r);
+      if (Date.now() > limit) { console.error('atctl: no answer from ASEAT (is the app open on your PC?)'); process.exit(1); }
+      setTimeout(poll, 300);
+    };
+    return poll();
+  }
+  const PIPE = process.env.AT_PIPE || `\\\\.\\pipe\\aseat-hooks-${os.userInfo().username}`;
+  const sock = net.connect(PIPE);
+  sock.on('error', () => { console.error('atctl: ASEAT is not running'); process.exit(1); });
+  sock.setTimeout(wait, () => { console.error('atctl: no answer from the app'); process.exit(1); });
+  sock.on('connect', () => sock.write(JSON.stringify({ sid: me || 'atctl', event, payload }) + '\n'));
+  let buf = '';
+  sock.setEncoding('utf8');
+  sock.on('data', (d) => {
+    buf += d; if (!buf.includes('\n')) return;
+    done(JSON.parse(buf.split('\n')[0]));
+  });
+}
+
+if (cmd === 'list') {
+  const list = load();
+  if (!list.length) return console.log('(no sessions)');
+  for (const s of list) {
+    const self = s.id === me ? ' (you)' : '';
+    const where = `${s.host === 'vps' ? 'vps:' : ''}${path.basename(s.cwd || '')}${s.branch ? '@' + s.branch : ''}`;
+    const warn = s.conflicts?.length ? ` ⚠ same files as ${s.conflicts.join(', ')}` : '';
+    const term = ['powershell', 'cmd', 'bash'].includes(s.agent) ? ` (${s.agent} terminal)` : '';
+    console.log(`${s.name}${self}${term} ${s.id} [${s.status}, ${ago(s.lastActivity)}] ${where}${s.changes ? ` +${s.changes} files` : ''}${warn}` +
+      (s.spawnedBy ? ` (started by ${s.spawnedBy === me ? 'you' : s.spawnedByName})` : '') +
+      (s.task ? `\n    task: ${cut(s.task, 110)}` : ''));
+  }
+} else if (cmd === 'show') {
+  const s = find(load(), rest[0]);
+  console.log(JSON.stringify({ ...s, lastActivity: ago(s.lastActivity) + ' ago' }, null, 2));
+} else if (cmd === 'spawn' || cmd === 'close') {
+  if (!me) { console.error(`atctl: ${cmd} only works inside an ASEAT session`); process.exit(1); }
+  const p = cmd === 'spawn' ? spawnArgs(rest) : { to: rest[0] };
+  if (cmd === 'close' && !p.to) { console.error('usage: atctl close NAME'); process.exit(1); }
+  callApp(`ctl-${cmd}`, p, 90000, (r) => { // a VPS session takes a few ssh round trips
+    if (!r.ok) { console.error(`atctl: ${r.error}`); process.exit(1); }
+    if (cmd === 'close') console.log(`closed "${r.to}"${r.worktree ? `\nIts worktree is still there: ${r.worktree}` : ''}`);
+    else {
+      console.log(`started "${r.name}" (id ${r.id}): ${r.agent}${r.mode ? `, ${r.mode}` : ''}, in ${r.host === 'vps' ? 'vps:' : ''}${r.cwd}`);
+      if (r.worktree) console.log('It has its own worktree and branch, from the last commit: uncommitted changes are not in it.');
+      if (r.agent === 'claude' || r.agent === 'codex') console.log(`${r.task ? '' : `Give it work: atctl send ${r.id} "..."\n`}Then: atctl wait ${r.id} && atctl reply ${r.id}   (when you no longer need it: atctl close ${r.id})`);
+    }
+    process.exit(0);
+  });
+} else if (cmd === 'name') {
+  if (!me) { console.error('atctl: name only works inside an ASEAT session'); process.exit(1); }
+  const auto = { '--auto': true, '--keep': false }[rest[0]];
+  const text = rest.join(' ').trim();
+  if (!text || (/^--/.test(text) && (auto === undefined || rest.length > 1))) { console.error('usage: atctl name "new name" | --keep | --auto'); process.exit(1); }
+  callApp('ctl-name', auto === undefined ? { name: text } : { auto }, 10000, (r) => {
+    if (!r.ok) { console.error(`atctl: ${r.error}`); process.exit(1); }
+    console.log(r.auto ? `"${r.name}" is named automatically again` : `this session is now "${r.name}" and keeps that name`);
+    process.exit(0);
+  });
+} else if (cmd === 'run' || cmd === 'output') {
+  if (!me) { console.error(`atctl: ${cmd} only works inside an ASEAT session`); process.exit(1); }
+  let wait = 5;
+  const args = [...rest], w = /^--wait(?:=(.*))?$/.exec(args[0] || '');
+  if (cmd === 'run' && w) { args.shift(); wait = Number(w[1] ?? args.shift()); }
+  const [to, ...words] = args;
+  if (!to || (cmd === 'run' && !words.length) || !(wait >= 0)) { console.error(cmd === 'run' ? 'usage: atctl run [--wait SECONDS] NAME "command"' : 'usage: atctl output NAME [lines]'); process.exit(1); }
+  wait = Math.min(600, wait);
+  const p = cmd === 'run' ? { to, wait, text: words.join(' ').replace(/\t/g, ' ') } : { to, lines: +words[0] || 60 };
+  callApp(`ctl-${cmd}`, p, (cmd === 'run' ? wait * 1000 : 0) + 60000, (r) => {
+    if (!r.ok) { console.error(`atctl: ${r.error}`); process.exit(1); }
+    const text = (r.more ? `(${r.more} earlier lines left out)\n` : '') + (r.text || '(nothing)');
+    if (cmd === 'output') console.log(`"${r.to}" is ${r.prompt ? 'at its prompt' : 'busy (a program is running, or something is typed at the prompt)'}. Its screen:\n\n${text}`);
+    else console.log(`typed into "${r.to}" at ${r.at}\n${r.closed ? 'The terminal closed.' : r.finished ? 'It finished (check the output for errors).' : `Still running after ${wait} s. Later: atctl output ${r.id}`}\n\n${text}`);
+    process.exit(0);
+  });
+} else if (cmd === 'send' || cmd === 'note' || cmd === 'reply') {
+  const [to, ...words] = cmd === 'note' ? [null, ...rest] : rest;
+  if (cmd === 'reply' && !to) { console.error('usage: atctl reply NAME'); process.exit(1); }
+  if (cmd !== 'reply' && ((cmd === 'send' && !to) || !words.length)) { console.error(cmd === 'send' ? 'usage: atctl send NAME|user/NAME "message"' : 'usage: atctl note "message"'); process.exit(1); }
+  if (!me && (cmd !== 'reply' || REMOTE)) { console.error(`atctl: ${cmd} only works inside an ASEAT session`); process.exit(1); }
+  const text = words.join(' ').replace(/[\r\n\t]+/g, ' ');
+  const wait = cmd === 'reply' ? 30000 : 10000; // reply may read a log over ssh
+  const done = (r) => {
+    if (!r.ok) console.error(`atctl: ${r.error}`);
+    else if (cmd === 'reply') console.log(`"${r.to}" is ${r.status}. Its latest answer${r.status === 'working' ? ' so far (it is still working)' : ''}:\n\n${r.text || '(none yet)'}`);
+    else console.log(cmd === 'note' ? 'note posted for the team' : r.via === 'team' ? `sent to ${r.to} (their app delivers it if they allow team messages)` : r.queued ? `sent to "${r.to}": it gets the message as soon as it has started` : r.status === 'needs' ? `"${r.to}" is waiting for the user's answer to a question: it gets the message after that` : `sent to "${r.to}" (it was ${r.status})`);
+    process.exit(r.ok ? 0 : 1);
+  };
+  const event = `ctl-${cmd}`, payload = cmd === 'note' ? { text } : cmd === 'reply' ? { to } : { to, text };
+  callApp(event, payload, wait, done);
+} else if (cmd === 'team') {
+  // Teammates' agents. Default: only the repo this session is in (short output = fewer tokens).
+  let all;
+  try { all = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { console.error('atctl: ASEAT is not running'); process.exit(1); }
+  const t = all.team;
+  if (!t) { console.log('not in a team (the user can join one in ASEAT: Settings > Team)'); process.exit(0); }
+  const repo = (all.sessions || []).find((s) => s.id === me)?.repo;
+  const everywhere = rest.includes('--all') || !repo;
+  const ss = t.sessions.filter((s) => everywhere || s.repo === repo);
+  const ns = t.notes.filter((n) => everywhere || n.repo === repo).slice(-8);
+  if (t.state !== 'ok') console.log(`(hub ${t.state}; showing last known state)`);
+  if (!ss.length && !ns.length) console.log(everywhere ? 'no teammates active' : 'no teammates active in this repo (atctl team --all for every repo)');
+  for (const s of ss) {
+    console.log(`${s.user}/${s.name} [${s.status}, ${ago(s.at)}] ${everywhere && s.repo ? s.repo + ' ' : ''}${s.branch ? '@' + s.branch : ''}` +
+      (s.task ? `\n    task: ${cut(s.task, 110)}` : '') + (s.files?.length ? `\n    files: ${s.files.slice(0, 8).join(', ')}${s.files.length > 8 ? ` +${s.files.length - 8}` : ''}` : ''));
+  }
+  for (const n of ns) console.log(`note ${n.user} (${ago(n.at)}): ${n.text}`);
+} else if (cmd === 'wait') {
+  const q = rest[0]; const limit = Date.now() + (+rest[1] || 600) * 1000;
+  if (!q) { console.error('usage: atctl wait NAME [seconds]'); process.exit(1); }
+  // Right after `atctl send` the session hasn't started yet (Enter is pressed a moment later, then
+  // its hook arrives): give it a few seconds to start before taking "not working" as "finished".
+  const grace = Date.now() + 6000;
+  const id = find(load(), q).id; // its name may change while we wait
+  const tick = () => {
+    const s = find(load(), id);
+    if (!['working', 'starting'].includes(s.status) && Date.now() < grace) return setTimeout(tick, 1000);
+    if (!['working', 'starting'].includes(s.status)) { console.log(`"${s.name}" is ${s.status}${s.detail ? ': ' + s.detail : ''}`); process.exit(0); }
+    if (Date.now() > limit) { console.log(`"${s.name}" still ${s.status} (timed out)`); process.exit(2); }
+    setTimeout(tick, 2000);
+  };
+  tick();
+} else {
+  console.log(`atctl: see and message the other agent sessions in ASEAT
+  atctl list                  every session: id, state, folder@branch, changed files, current task
+  atctl show NAME             full details for one session (NAME: its name, an earlier name, or its id)
+  atctl send NAME "message"   type a message into that session (it sees who sent it)
+  atctl wait NAME [seconds]   wait until it stops working (default 600 s)
+  atctl reply NAME            its latest answer (e.g. after send + wait)
+  atctl spawn [options] [task...]   start a new session to work for you; prints its name and id
+      --agent, -a X      claude (default), codex, or a terminal: powershell, cmd (bash on the VPS)
+      --name, -n NAME    default: <agent>-<folder>
+      --dir, -d DIR      default: your folder
+      --worktree, -w     own git worktree and branch (from the last commit), so you don't edit the same files
+      --vps              on the user's VPS (always the case when you run there)
+      --file, -f FILE    read the task from a file (- for stdin). Use this for several lines in PowerShell/cmd
+      Its rights are never higher than yours; the user answers its permission prompts. At most 4 open at once.
+  atctl run [--wait SECONDS] NAME "command"   run one command in an open terminal (powershell, cmd, bash) that is
+                              at an empty prompt, in the folder it is in; shows the output of the first 5 s
+  atctl output NAME [lines]   what an open terminal shows (default: the last 60 lines)
+  atctl name "new name"       name your own session; it stops being named automatically
+             --keep | --auto  keep the current name | name it automatically again
+  atctl close NAME            close a session you spawned (its worktree stays)
+  atctl team [--all]          teammates' agents in this repo (or every repo) and their notes
+  atctl note "message"        leave a note for teammates (shown to their agents in this repo)
+  atctl send user/NAME "msg"  message a teammate's session (if they allow it)`);
+}

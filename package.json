@@ -1,0 +1,25 @@
+{
+  "name": "aseat",
+  "version": "0.1.0",
+  "description": "Windows app for running many Claude Code and Codex sessions side by side, on your PC and on a Linux VPS",
+  "license": "MIT",
+  "private": true,
+  "type": "commonjs",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "postinstall": "install-electron",
+    "test": "node --test test/submit.test.js",
+    "shortcuts": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-icon.ps1 && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/shortcuts.ps1"
+  },
+  "devDependencies": {
+    "electron": "^45.6.0"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-web-links": "^0.12.0",
+    "@xterm/addon-webgl": "^0.19.0",
+    "@xterm/xterm": "^6.0.0",
+    "node-pty": "^1.1.0"
+  }
+}

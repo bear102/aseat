@@ -1,0 +1,62 @@
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+const invoke = (ch) => (...a) => ipcRenderer.invoke(ch, ...a);
+const on = (ch) => (cb) => ipcRenderer.on(ch, (_e, ...a) => cb(...a));
+
+contextBridge.exposeInMainWorld('api', {
+  init: invoke('app:init'),
+  session: {
+    create: invoke('session:create'),
+    start: invoke('session:start'),
+    stop: invoke('session:stop'),
+    restartAll: invoke('session:restartAll'),
+    remove: invoke('session:remove'),
+    update: invoke('session:update'),
+    rename: invoke('session:rename'),
+    autoName: invoke('session:autoName'),
+    visible: invoke('session:visible'),
+    info: invoke('session:info'),
+    input: (id, d) => ipcRenderer.send('session:input', id, d),
+    submit: (id, text, enter) => ipcRenderer.send('session:submit', id, text, enter),
+    resize: (id, c, r) => ipcRenderer.send('session:resize', id, c, r),
+  },
+  settings: { update: invoke('settings:update') },
+  profiles: { list: invoke('profiles:list'), create: invoke('profiles:create'), update: invoke('profiles:update') },
+  ext: {
+    plugins: invoke('ext:plugins'), marketplaces: invoke('ext:marketplaces'), pluginAction: invoke('ext:pluginAction'),
+    skills: invoke('ext:skills'), toggleSkill: invoke('ext:toggleSkill'), copySkill: invoke('ext:copySkill'),
+  },
+  open: invoke('shell:open'),
+  openExternal: invoke('shell:external'),
+  openInCode: invoke('shell:code'),
+  pickFolder: invoke('dialog:folder'),
+  existingDirs: invoke('fs:existingDirs'),
+  health: invoke('health:check'),
+  vps: { check: invoke('vps:check'), poll: invoke('vps:poll'), projects: invoke('vps:projects'), perf: invoke('vps:perf') },
+  git: { inspect: invoke('git:inspect'), status: invoke('git:status'), diff: invoke('git:diff'), log: invoke('git:log'), branches: invoke('git:branches'), action: invoke('git:action') },
+  limits: invoke('usage:limits'),
+  team: { join: invoke('team:join'), leave: invoke('team:leave'), state: invoke('team:state'), host: invoke('team:host'), invite: invoke('team:invite') },
+  github: { state: invoke('github:state'), connect: invoke('github:connect'), cancel: invoke('github:cancel'), disconnect: invoke('github:disconnect'), repos: invoke('github:repos'), publish: invoke('github:publish') },
+  onGithub: on('github:state'),
+  files: {
+    ...Object.fromEntries(['list', 'move', 'rename', 'copyIn', 'create', 'remove', 'reveal', 'download'].map((k) => [k, invoke(`files:${k}`)])),
+    drag: (id, rels) => ipcRenderer.send('files:drag', id, rels),
+    pathOf: (file) => webUtils.getPathForFile(file), // full path of a file dropped on the window
+  },
+  paths: { check: invoke('paths:check'), open: invoke('paths:open'), show: invoke('paths:show'), code: invoke('paths:code') },
+  onFilesDragEnd: on('files:dragEnd'),
+  onTeamState: on('team:state'),
+  onTeamBoard: on('team:board'),
+  notifs: { list: invoke('notifs:list'), read: invoke('notifs:read'), clear: invoke('notifs:clear') },
+  onNotifs: on('notifs'),
+  flow: { load: invoke('flow:load'), clear: invoke('flow:clear') },
+  onFlow: on('flow:event'),
+  onUsage: on('usage'),
+  onPerf: on('perf'),
+  onData: on('session:data'),
+  onSessions: on('sessions:changed'),
+  onVpsState: on('vps:state'),
+  onVpsPerf: on('vps:perf'),
+  onFocusSession: on('ui:focusSession'),
+  onChime: on('ui:chime'),
+});

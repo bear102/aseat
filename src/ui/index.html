@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+  <title>ASEAT</title>
+  <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <aside id="sidebar">
+    <div class="side-head">
+      <div class="new-wrap">
+        <button id="btn-newmenu" class="primary" title="New agent or terminal">+ New</button>
+        <div id="newmenu" class="menu" hidden>
+          <div class="menu-sec">Claude / Codex agent</div>
+          <button id="btn-new"><span>💻 On this PC</span><kbd>Ctrl+Shift+N</kbd></button>
+          <button id="btn-new-vps"><span>☁ On the VPS</span><kbd>Ctrl+Shift+V</kbd></button>
+          <div class="menu-sec">Terminal</div>
+          <button data-shell="powershell"><span>PowerShell</span><kbd>Ctrl+Shift+T</kbd></button>
+          <button data-shell="cmd"><span>cmd</span><kbd></kbd></button>
+          <button data-shell="vps"><span>☁ VPS shell (bash)</span><kbd></kbd></button>
+        </div>
+      </div>
+    </div>
+    <div class="side-tools">
+      <div class="layout-wrap">
+        <button id="btn-layout" title="Single / grid view, boards, reset pane sizes">▦ Layout ▾</button>
+        <div id="layoutmenu" class="menu" hidden>
+          <button data-layout="single"><span>▢ Single</span><kbd></kbd></button>
+          <button data-layout="grid"><span>▦ Grid</span><kbd></kbd></button>
+          <button id="btn-reset-sizes" title="Make all panes equal again"><span>⟲ Reset pane sizes</span></button>
+          <div class="menu-sec" title="A board is a group of terminals with its own grid. Next / previous: Ctrl+Shift+PageDown / PageUp">Boards</div>
+          <div id="boardmenu"></div>
+          <button id="btn-new-board" title="A board is a group of terminals with its own grid"><span>+ New board</span></button>
+        </div>
+      </div>
+      <button id="btn-broadcast" title="Broadcast: send one message to several sessions (Ctrl+Shift+B)">📣 Broadcast</button>
+      <button id="btn-git" title="Source control (Ctrl+Shift+G)">⎇ Git</button>
+      <button id="btn-flow" title="Agent flow: which session messaged which, live and as a replay">⇄ Flow</button>
+      <button id="btn-team" title="Team: host, join or invite teammates">👥 Team</button>
+      <button id="btn-restart-all" title="Close every terminal that is running and start them all again. Agents resume their conversation.">↻ Restart all</button>
+    </div>
+    <div id="list"></div>
+    <div class="side-foot">
+      <div class="foot-btns">
+        <button id="btn-profiles">Profiles</button><button id="btn-ext" title="Plugins &amp; Skills">Plugins</button>
+        <button id="btn-settings" title="Settings">⚙</button><button id="btn-health" title="Health check">✚</button>
+      </div>
+      <span id="vps-pill">VPS: checking…</span><span id="team-pill" title="Team: see what teammates' agents are doing">Team: –</span><span id="git-pill">Git: –</span>
+    </div>
+  </aside>
+  <div id="center">
+    <main id="main"><div id="empty"><span></span> Click <b>+ New</b> (Ctrl+Shift+N)<span></span></div></main>
+    <footer id="statusbar"><div id="sb-left"></div><div id="sb-right"></div></footer>
+  </div>
+  <aside id="gitpanel" hidden></aside>
+
+  <dialog id="dlg-new">
+    <form method="dialog" id="form-new">
+      <h3 id="new-title">New session</h3>
+      <label class="shell-only">Terminal <select name="shell"><option value="powershell">PowerShell</option><option value="cmd">cmd</option><option value="vps">VPS shell (bash)</option></select></label>
+      <label class="agent-only">Agent <select name="agent"><option value="claude">Claude Code</option><option value="codex">Codex</option></select></label>
+      <label class="agent-only">Where <select name="host"><option value="local">This PC</option><option value="vps">VPS</option></select></label>
+      <div class="vps-only agent-only" style="display:none">
+        <label class="inline"><input type="checkbox" name="offload"> Copy a local repo to the VPS first</label>
+        <label>Local repo to copy <span class="row"><input name="offloadFrom" list="local-repos" placeholder="local repo folder"><button type="button" id="btn-browse2">Browse</button></span></label>
+        <datalist id="local-repos"></datalist>
+        <div id="offload-info"></div>
+      </div>
+      <label><span id="cwd-label">Folder</span> <span class="row"><input name="cwd" required><button type="button" id="btn-browse">Browse</button></span></label>
+      <div id="recent-dirs"></div>
+      <datalist id="vps-dirs"></datalist>
+      <label>Name <input name="name" placeholder="empty: named after what it works on"></label>
+      <label class="local-only agent-only">Profile <select name="profileDir"></select></label>
+      <label class="local-only agent-only"><input type="checkbox" name="useWorktree"> Own git worktree <input name="worktree" placeholder="worktree name"></label>
+      <label class="agent-only">Permission mode <select name="permissionMode">
+        <option value="">default</option><option>acceptEdits</option><option>plan</option><option>bypassPermissions</option></select></label>
+      <label class="agent-only">Extra args <input name="extraArgs" placeholder="e.g. --model opus"></label>
+      <div id="new-error" class="error"></div>
+      <menu><button type="button" id="btn-cancel-new">Cancel</button><button value="ok" id="btn-create">Start</button></menu>
+    </form>
+  </dialog>
+
+  <script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script>
+  <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script src="../../node_modules/@xterm/addon-webgl/lib/addon-webgl.js"></script>
+  <script src="../../node_modules/@xterm/addon-web-links/lib/addon-web-links.js"></script>
+  <script src="app.js"></script>
+  <script src="pages.js"></script>
+  <script src="git.js"></script>
+  <script src="notifs.js"></script>
+  <script src="broadcast.js"></script>
+  <script src="usage.js"></script>
+  <script src="team.js"></script>
+  <script src="github.js"></script>
+  <script src="files.js"></script>
+  <script src="paths.js"></script>
+  <script src="vps.js"></script>
+  <script src="flow.js"></script>
+</body>
+</html>

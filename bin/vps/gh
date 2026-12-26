@@ -1,0 +1,13 @@
+#!/bin/sh
+# gh on the VPS with the login from ASEAT (see git-credential). A login gh already has is left alone.
+d="$HOME/.aseat/github"
+PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$d/bin" | paste -sd: -)
+export PATH
+if ! command -v gh >/dev/null 2>&1; then
+  echo "gh (GitHub CLI) is not installed on this server. git push/pull/clone still work." >&2; exit 127
+fi
+if [ -z "$GH_TOKEN$GITHUB_TOKEN" ] && ! gh auth token >/dev/null 2>&1 && [ -r "$d/token" ] &&
+   [ "$(date +%s)" -lt "$(sed -n 1p "$d/token")" ]; then
+  GH_TOKEN=$(sed -n 2p "$d/token"); export GH_TOKEN
+fi
+exec gh "$@"
