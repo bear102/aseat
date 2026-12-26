@@ -12,6 +12,10 @@ Run many Claude Code and Codex sessions side by side, on your PC and on a Linux 
 
 [Features](#features) · [Install](#install) · [VPS](#using-a-vps) · [Shortcuts](#shortcuts) · [Good to know](#good-to-know-before-you-use-it)
 
+<img src="assets/screenshot-grid.png" width="900" alt="ASEAT in grid view with four sessions: two working, one done, and one asking for permission">
+
+<sub>Four sessions in grid view. Orange means it needs you, green means it's done. (Sample sessions)</sub>
+
 </div>
 
 ## Features
@@ -28,6 +32,14 @@ Run many Claude Code and Codex sessions side by side, on your PC and on a Linux 
 | 👤 **Profiles** | Several Claude or Codex logins, each with its own settings, plugins and skills. |
 | 📊 **Usage** | See your plan limits and each session's usage while you work. |
 | 👥 **Teams** (optional) | See what teammates' agents are working on, through a small hub you host yourself. |
+
+<div align="center">
+
+<img src="assets/screenshot-flow.png" width="900" alt="The Flow board: cards for six sessions, connected by the messages they sent each other">
+
+<sub>The Flow board shows which agent messaged which, live or as a replay. (Sample sessions)</sub>
+
+</div>
 
 ## Install
 
