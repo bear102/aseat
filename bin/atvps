@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # atvps: use the VPS from a local agent session (started by ASEAT).
 # Connection comes from the app's settings via env: AT_VPS_HOST, AT_VPS_KEY, AT_VPS_BASE (the default
-# server), and one AT_VPS_<n>="name|host|key|projects folder" per server for --on NAME.
+# server), and one AT_VPS_<n>="name|host|key|projects folder|linux or windows" per server for --on NAME.
 set -u
 die() { echo "atvps: $*" >&2; exit 1; }
 servers() { local i=1 v="AT_VPS_1"; while [ -n "${!v:-}" ]; do printf '%s\n' "${!v}"; i=$((i+1)); v="AT_VPS_$i"; done; }
 HOST="${AT_VPS_HOST:-vps}"; KEY="${AT_VPS_KEY:-}"; BASE="${AT_VPS_BASE:-/root/projects}"
+IFS='|' read -r _ _ _ _ KIND <<<"${AT_VPS_1:-}"
 case "${1:-}" in
   --on) ON="${2:-}"; [ -n "$ON" ] || die 'usage: atvps --on NAME <command>'; shift 2 ;;
   --on=*) ON="${1#--on=}"; shift ;;
@@ -13,8 +14,8 @@ case "${1:-}" in
 esac
 if [ -n "$ON" ]; then
   found=""
-  while IFS='|' read -r n h k b; do
-    if [ "${n,,}" = "${ON,,}" ] || [ "${h,,}" = "${ON,,}" ]; then found=1; HOST="$h"; KEY="$k"; BASE="$b"; break; fi
+  while IFS='|' read -r n h k b w; do
+    if [ "${n,,}" = "${ON,,}" ] || [ "${h,,}" = "${ON,,}" ]; then found=1; HOST="$h"; KEY="$k"; BASE="$b"; KIND="$w"; break; fi
   done < <(servers)
   [ -n "$found" ] || die "no server called \"$ON\". See: atvps list"
 fi
@@ -43,6 +44,7 @@ atvps: run things on the VPS
   atvps get REMOTE_PATH LOCAL_PATH    copy a file/folder from the VPS
   atvps hub install|invite NAME|revoke NAME|members|status|logs|uninstall
                                       host a team hub so teammates' agents see each other's work
+On a Windows server only check, run (PowerShell), put, get and ssh work.
 EOF
 }
 
@@ -50,10 +52,34 @@ dirflag() { DIR=""; if [ "${1:-}" = "-d" ]; then DIR="$2"; shift 2; fi; REST=("$
 cdpart() { [ -n "$DIR" ] && printf 'mkdir -p %s && cd %s && ' "$(q "$DIR")" "$(q "$DIR")"; }
 
 cmd="${1:-help}"; shift || true
+
+# Windows server: no tmux or bash there. The script travels as base64 so no shell on the way touches its quotes.
+winrun() {
+  local b; b="$(printf '%s\n' '$ProgressPreference="SilentlyContinue"; [Console]::OutputEncoding=[Text.Encoding]::UTF8' "$1" 'if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }' | base64 -w0)"
+  [ ${#b} -lt 7900 ] || die 'the command is too long for Windows: put it in a .ps1 file, copy it there (atvps put) and run that'
+  "${SSH[@]:0:1}" -n "${SSH[@]:1}" "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"& ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$b'))))\""
+}
+if [ "${KIND:-}" = windows ]; then
+  case "$cmd" in
+    check)
+      winrun '$o = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+"host: $env:COMPUTERNAME  system: $(if ($o) { $o.Caption } else { [Environment]::OSVersion.VersionString })  cpus: $env:NUMBER_OF_PROCESSORS  ram: $([math]::Round($o.TotalVisibleMemorySize / 1MB))G  disk free: $([math]::Round((Get-PSDrive C).Free / 1GB))G"
+("git","node","python","claude","codex","docker" | ForEach-Object { "$_=" + $(if (Get-Command $_ -ErrorAction SilentlyContinue) { "ok" } else { "-" }) }) -join " "' || die "can't reach $HOST over ssh, or PowerShell failed there"
+      exit ;;
+    run)
+      dirflag "$@"; [ ${#REST[@]} -gt 0 ] || die 'usage: atvps run [-d DIR] "<PowerShell>"'
+      [ -z "$DIR" ] || DIR="Set-Location -LiteralPath '${DIR//\'/\'\'}' -ErrorAction Stop"
+      winrun "$DIR"$'\n'"${REST[*]}"; exit ;;
+    list|put|get|ssh|help|-h|--help) ;;
+    *) die "'$cmd' doesn't work on a Windows server (only check, run, put, get, ssh)" ;;
+  esac
+fi
 case "$cmd" in
   list)
     d=" (default)"
-    servers | while IFS='|' read -r n h k b; do echo "$n$d: $h, projects in $b"; d=""; done
+    servers | while IFS='|' read -r n h k b w; do
+      if [ "$w" = windows ]; then echo "$n$d: $h, Windows (only check, run, put, get, ssh)"; else echo "$n$d: $h, projects in $b"; fi; d=""
+    done
     [ -n "${AT_VPS_1:-}" ] || echo "$HOST" ;;
   check)
     "${SSH[@]}" 'echo "host: $(hostname)  cpus: $(nproc)  ram: $(free -g | awk "/Mem/{print \$2}")G  disk free: $(df -h / | awk "NR==2{print \$4}")  load: $(cut -d" " -f1-3 /proc/loadavg)";

@@ -437,7 +437,8 @@ h('session:create', async (opts) => {
   }
   const server = opts.host === 'vps' ? (opts.vpsId ? vps.get(opts.vpsId) : vps.main()) : null;
   if (opts.host === 'vps') {
-    if (!server?.enabled()) return { ok: false, error: 'No VPS is set up. Add one in Settings.' };
+    if (!server?.enabled()) return { ok: false, error: 'No Linux VPS is set up. Add one in Settings.' };
+    if (server.windows()) return { ok: false, error: `Sessions can't run on "${server.name}": it's a Windows server` };
     opts.vpsId = server.id;
     if (server.state !== 'ok') {
       const c = await server.check();

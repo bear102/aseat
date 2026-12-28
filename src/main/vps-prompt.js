@@ -1,7 +1,21 @@
 // Instructions appended to the system prompt of local Claude sessions, so they can use the
 // VPS directly with `atvps` (bin/atvps) instead of asking for setup.
 // servers: settings.vpsList, the default first.
-function vpsPrompt(servers) {
+function vpsPrompt(all) {
+  const servers = all.filter((c) => c.kind !== 'windows'), win = all.filter((c) => c.kind === 'windows');
+  return [servers.length && linuxPrompt(servers), win.length && windowsPrompt(win)].filter(Boolean).join('\n\n');
+}
+// Servers agents can only reach over ssh.
+function windowsPrompt(win) {
+  const on = `atvps --on "${win[0].name}"`;
+  return `## Windows servers over SSH (from ASEAT)
+This session can also use ${win.map((c) => `"${c.name}" (${c.host})`).join(', ')}: Windows, reachable over SSH only. SSH is already configured; never ask for IPs, keys or setup. Always name the server:
+- \`${on} check\`: connection and tools
+- \`${on} run [-d DIR] '<PowerShell>'\`: run PowerShell there and wait for the output. Programs it starts end with the command, so keep long work running in the foreground of one \`run\`
+- \`${on} put LOCAL REMOTE\` / \`get REMOTE LOCAL\`: copy files (remote paths like C:/Users/me/x)
+Agent sessions, \`atvps task\`, \`claude\` and \`push\` don't work there. Deleting things, installing software, restarting it or anything outward-facing there needs the user's OK.`;
+}
+function linuxPrompt(servers) {
   const [{ host, baseDir: base }] = servers, many = servers.length > 1;
   return `## VPS access (from ASEAT)
 This session can use the user's Linux ${many ? `servers (${servers.length} VPSes)` : `VPS (${host})`} right now. SSH is already configured; never ask for IPs, keys or setup.

@@ -1,5 +1,7 @@
 // VPS access over plain ssh (uses your ssh config).
 // Nothing to install on the server except tmux (and claude/codex).
+// A server with kind 'windows' can't hold sessions (no tmux): agents on this PC just know about it and use it
+// over ssh with atvps.
 const { EventEmitter } = require('events');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
@@ -11,6 +13,11 @@ const { resolveExe, run } = require('./util');
 const BIN_DIR = path.join(__dirname, '..', '..', 'bin').replace('app.asar', 'app.asar.unpacked');
 
 const BASE = '/root/projects';
+// Asked of a Windows server. As base64, so neither cmd nor PowerShell (whichever is its login shell) touches the quotes.
+const WIN_CHECK = `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(`
+"home=$env:USERPROFILE"; "system=$([Environment]::OSVersion.VersionString)"; "cpus=$env:NUMBER_OF_PROCESSORS"
+foreach ($c in "git", "node", "python", "claude", "codex") { "$c=" + $(if (Get-Command $c -ErrorAction SilentlyContinue) { "ok" } else { "missing" }) }
+exit 0`).toString('base64')}'))))"`;
 
 // One server. Its settings are an entry in settings.vpsList, looked up by id each time.
 class Vps {
@@ -29,6 +36,7 @@ class Vps {
   get name() { return this.cfg().name || 'VPS'; }
   host() { return this.cfg().host || ''; }
   enabled() { return !!this.cfg().host; }
+  windows() { return this.cfg().kind === 'windows'; }
   base() { return this.cfg().baseDir || BASE; }
   _ssh() { return resolveExe('ssh') || 'ssh'; }
 
@@ -115,7 +123,7 @@ class Vps {
     if (this.enabled() && this.state === 'ok' && !force) {
       // One dropped packet isn't an outage: try twice before a full check reports it down.
       for (let i = 0; i < 2; i++) {
-        if ((await this.run('true', { timeout: 12000 })).code === 0) { this._set('ok'); return; }
+        if ((await this.run(this.windows() ? 'exit 0' : 'true', { timeout: 12000 })).code === 0) { this._set('ok'); return; }
       }
     }
     if (this.enabled() && (force || this.state === 'unknown')) this._set('checking');
@@ -124,13 +132,27 @@ class Vps {
 
   async check() {
     if (!this.enabled()) { this._set('off'); return { ok: false, state: 'off' }; }
+    if (this.windows()) return this._checkWindows();
     const r = await this.run('echo "home=$HOME"; echo "cpus=$(nproc)"; free -g | awk \'/Mem/{print "ram_gb="$2}\'; ' +
       'for c in tmux claude codex git node; do printf "%s=" $c; command -v $c >/dev/null && echo ok || echo missing; done; ' +
       'uptime | sed "s/.*load average: /load=/"');
-    if (r.code !== 0) { this._set('down', r.stderr.trim()); return { ok: false, state: 'down', error: r.stderr.trim() }; }
-    const info = {};
-    for (const line of r.stdout.split('\n')) { const i = line.indexOf('='); if (i > 0) info[line.slice(0, i)] = line.slice(i + 1).trim(); }
+    if (r.code !== 0) {
+      const win = /is not recognized as|The system cannot find the path|ParserError|CommandNotFoundException/.test(r.stderr + r.stdout);
+      return this._down(win ? 'This looks like a Windows server. In Settings, set its type to Windows.' : r.stderr.trim());
+    }
+    const info = facts(r.stdout);
     this.home = info.home || '/root';
+    this._set('ok');
+    return { ok: true, state: 'ok', info };
+  }
+
+  _down(error) { this._set('down', error); return { ok: false, state: 'down', error }; }
+  async _checkWindows() {
+    const r = await this.run(WIN_CHECK);
+    const info = facts(r.stdout);
+    if (r.code !== 0 || !info.home) {
+      return this._down(/not found/.test(r.stderr) && r.code === 127 ? 'This looks like a Linux server. In Settings, set its type to Linux.' : r.stderr.trim() || 'no answer from PowerShell');
+    }
     this._set('ok');
     return { ok: true, state: 'ok', info };
   }
@@ -171,7 +193,7 @@ class Vps {
 
   // One long-lived ssh connection that streams hook events from all VPS sessions.
   startTail() {
-    if (!this.enabled() || this.tailProc || this._stopped) return;
+    if (!this.enabled() || this.windows() || this.tailProc || this._stopped) return;
     const p = spawn(this._ssh(), [...this.batchArgs(), ...this.sshArgs(),
       'mkdir -p ~/.aseat && touch ~/.aseat/events.log && tail -n0 -F ~/.aseat/events.log'], { windowsHide: true, env: this.sshEnv() });
     this.tailProc = p;
@@ -221,7 +243,14 @@ class Vps {
   }
 }
 
-// All servers in settings.vpsList. The first one is the default. Emits 'state' (server) when one changes.
+// "name=value" lines -> object
+function facts(text) {
+  const info = {};
+  for (const line of text.split('\n')) { const i = line.indexOf('='); if (i > 0) info[line.slice(0, i)] = line.slice(i + 1).trim(); }
+  return info;
+}
+
+// All servers in settings.vpsList. The first one that can hold sessions is the default. Emits 'state' (server) when one changes.
 class VpsPool extends EventEmitter {
   constructor(store, hooks) {
     super();
@@ -235,7 +264,8 @@ class VpsPool extends EventEmitter {
   get(id) { if (!this.map.has(id)) this.map.set(id, new Vps(this, id)); return this.map.get(id); }
   of(rec) { return this.get(rec.vpsId || 'vps'); } // the server a session is on
   all() { return this.configs().map((c) => this.get(c.id)); }
-  main() { return this.all()[0] || null; }
+  hosts() { return this.all().filter((v) => !v.windows()); } // those that can hold sessions
+  main() { return this.hosts()[0] || null; }
   many() { return this.configs().length > 1; }
   // By id, name or address, as a person or agent would type it.
   find(q) {
@@ -249,7 +279,7 @@ class VpsPool extends EventEmitter {
 
   // Add a server (no id) or change one. passwordEnc: already encrypted, left out to keep the saved one.
   // Returns { ok, id, changed } (changed: it connects differently now) or { ok: false, error }.
-  save({ id, name, host, key, auth, passwordEnc, baseDir }) {
+  save({ id, name, host, key, auth, passwordEnc, baseDir, kind }) {
     const list = this.configs(), old = id ? list.find((c) => c.id === id) : null;
     if (id && !old) return { ok: false, error: 'That VPS was removed' };
     const text = (v) => String(v ?? '').replace(/[\x00-\x1f\x7f|]+/g, ' ').trim(); // | separates fields in AT_VPS_n
@@ -257,12 +287,15 @@ class VpsPool extends EventEmitter {
     baseDir = text(baseDir).replace(/(.)\/+$/, '$1') || BASE;
     if (!host) return { ok: false, error: 'Enter the SSH host, e.g. root@1.2.3.4' };
     if (host.startsWith('-') || /\s/.test(host)) return { ok: false, error: `"${host}" isn't an SSH host` };
+    kind = kind === 'windows' ? 'windows' : 'linux';
+    if (kind === 'windows' && old && this.store.data.sessions.some((s) => s.host === 'vps' && s.vpsId === id)) return { ok: false, error: 'It has sessions, so it has to stay a Linux server' };
+    if (kind === 'windows') auth = 'key'; // only used through atvps, which can't type passwords
     const taken = (n) => list.some((c) => c !== old && c.name.toLowerCase() === n.toLowerCase());
     if (name && taken(name)) return { ok: false, error: `Another VPS is already called "${name}"` };
     if (!name) { const base = old?.name || host.replace(/^.*@/, ''); name = base; for (let i = 2; taken(name); i++) name = `${base}-${i}`; }
-    const next = { id: old?.id || (list.length ? 'v' + crypto.randomBytes(4).toString('hex') : 'vps'), name, host, key,
-      auth: auth === 'password' ? 'password' : 'key', passwordEnc: passwordEnc || old?.passwordEnc || '', baseDir };
-    const changed = !old || ['host', 'key', 'auth', 'passwordEnc'].some((k) => (old[k] || '') !== next[k]);
+    const next = { id: old?.id || (list.length || kind === 'windows' ? 'v' + crypto.randomBytes(4).toString('hex') : 'vps'), name, host, key,
+      auth: auth === 'password' ? 'password' : 'key', passwordEnc: passwordEnc || old?.passwordEnc || '', baseDir, kind };
+    const changed = !old || ['host', 'key', 'auth', 'passwordEnc'].some((k) => (old[k] || '') !== next[k]) || (old.kind || 'linux') !== kind;
     if (old) Object.assign(old, next); else list.push(next);
     this.store.save();
     if (changed) this.get(next.id).reset();

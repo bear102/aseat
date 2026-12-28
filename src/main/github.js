@@ -126,7 +126,7 @@ class Github extends EventEmitter {
   async disconnect() {
     this.cancel();
     const t = this._read();
-    if (this.store.data.settings.githubVps) this._toClean(...this.vps.all().map((v) => v.id));
+    if (this.store.data.settings.githubVps) this._toClean(...this.vps.hosts().map((v) => v.id));
     delete this.store.data.github;
     this.store.flush();
     this.repos = null; this.installs = 0; this.error = '';
@@ -291,7 +291,7 @@ class Github extends EventEmitter {
   async _syncVps() {
     if (!this.vps) return;
     const on = this.connected() && this.store.data.settings.githubVps;
-    const up = this.vps.all().filter((v) => v.state === 'ok'); // runs again when another one answers
+    const up = this.vps.hosts().filter((v) => v.state === 'ok'); // runs again when another one answers
     if (!on) {
       this.vpsState = '';
       await Promise.all(up.filter((v) => this.store.data.githubVpsClean?.[v.id]).map(async (v) => {

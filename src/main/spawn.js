@@ -81,7 +81,8 @@ class Spawner {
     let server = null;
     if (host === 'vps') {
       const named = typeof p.vps === 'string' && p.vps ? this.vps.find(p.vps) : undefined;
-      if (named === null) return no(`no VPS called "${p.vps}" (there is: ${this.vps.all().map((v) => v.name).join(', ')})`);
+      if (named === null) return no(`no VPS called "${p.vps}" (there is: ${this.vps.hosts().map((v) => v.name).join(', ')})`);
+      if (named?.windows()) return no(`"${named.name}" is a Windows server: sessions can't run there. Use it over ssh: atvps --on "${named.name}" run "..."`);
       server = caller.host === 'vps' ? this.vps.of(caller) : named || this.vps.main();
       if (named && named !== server) return no('a session on a VPS can only start sessions on that same VPS');
       if (server.state !== 'ok') {

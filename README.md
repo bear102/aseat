@@ -70,6 +70,8 @@ The VPS needs `tmux`, `git`, `node`, and Claude Code or Codex. In **Settings > V
 
 You can add several. Each gets a name, and you pick one when you start a session. The first in the list is the default.
 
+A **Windows** server can be added too (set its type to Windows). Sessions can't run on it, but agents on your PC know about it and can run commands and copy files there over SSH.
+
 Local agent sessions can then use your servers through the `atvps` command (`atvps --on NAME ...` for one that isn't the default). You can turn that off in Settings.
 
 To copy text from a VPS session, drag over it: it goes to your PC's clipboard.

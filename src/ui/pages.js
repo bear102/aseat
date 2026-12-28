@@ -87,6 +87,9 @@ function vpsSettings(dialog) {
     const host = input(v.host, { placeholder: 'root@1.2.3.4, or a name from your ssh config' });
     const key = input(v.key, { placeholder: 'C:\\Users\\you\\.ssh\\vps_ed25519 (optional)' });
     const base = input(v.baseDir, { placeholder: '/root/projects' });
+    const kind = el('select');
+    for (const [k, t] of [['linux', 'Linux: sessions can run on it'], ['windows', 'Windows: agents only use it over SSH']]) kind.append(Object.assign(el('option', '', t), { value: k }));
+    kind.value = v.kind || 'linux';
     // Sign-in: key file, or a password (saved encrypted; never shown again, only replaced).
     const auth = el('select');
     for (const [k, t] of [['key', 'SSH key'], ['password', 'Password']]) auth.append(Object.assign(el('option', '', t), { value: k }));
@@ -94,7 +97,12 @@ function vpsSettings(dialog) {
     const saved = '•••••• saved (type to change)';
     const pw = input('', { type: 'password', placeholder: v.passwordEnc ? saved : 'VPS password' });
     const keyField = field('SSH key file', key), pwField = field('Password', pw), out = note('');
-    const syncAuth = () => { keyField.hidden = auth.value === 'password'; pwField.hidden = auth.value !== 'password'; };
+    const authField = field('Sign in with', auth), baseField = field('Projects folder on it', base);
+    const winNote = note('Agents on this PC are told about it and can run commands and copy files there (atvps). It needs its SSH server on, and a key: agents can\'t type a password. Sessions started from now on know about it.');
+    const syncAuth = () => {
+      const win = kind.value === 'windows', pass = !win && auth.value === 'password';
+      keyField.hidden = pass; pwField.hidden = !pass; authField.hidden = baseField.hidden = win; winNote.hidden = !win;
+    };
     syncAuth();
 
     // One save at a time, so a new server isn't added twice.
@@ -102,7 +110,7 @@ function vpsSettings(dialog) {
       if (!dirty) return true;
       dirty = false;
       const password = pw.value;
-      const r = await act(api.vps.save({ id, name: name.value, host: host.value, key: key.value, auth: auth.value, password, baseDir: base.value }));
+      const r = await act(api.vps.save({ id, name: name.value, host: host.value, key: key.value, auth: auth.value, password, baseDir: base.value, kind: kind.value }));
       if (!r.ok) { dirty = true; return false; }
       if (!id) { id = r.id; cards.set(id, drawHead); add.disabled = false; }
       if (password && pw.value === password) { pw.value = ''; pw.placeholder = saved; }
@@ -132,13 +140,13 @@ function vpsSettings(dialog) {
       if ((await act(api.vps.remove(id))).ok) { cards.delete(id); c.remove(); for (const d of cards.values()) d(); }
     });
     const btns = el('div', 'row'); btns.append(test, remove);
-    form.append(field('Name', name), field('SSH host', host), field('Sign in with', auth), keyField, pwField, field('Projects folder on it', base), btns, out);
+    form.append(field('Name', name), field('Type', kind), winNote, field('SSH host', host), authField, keyField, pwField, baseField, btns, out);
 
     function drawHead() {
       const x = cfg(), st = vpsStates.find((y) => y.id === id), info = el('div', 'grow');
       const dot = el('span', `dot ${st?.state || ''}`); dot.title = st ? `${VPS_STATE[st.state] || st.state}${st.error ? `: ${st.error}` : ''}` : '';
-      info.append(el('b', '', x?.name || 'New VPS'), el('div', 'sub', x?.host || ''));
-      const first = settings.vpsList[0]?.id === id, many = settings.vpsList.length > 1;
+      info.append(el('b', '', x?.name || 'New VPS'), el('div', 'sub', x ? `${x.host}${x.kind === 'windows' ? ' · Windows, SSH only' : ''}` : ''));
+      const first = vpsHosts()[0]?.id === id, many = vpsHosts().length > 1 && x?.kind !== 'windows';
       const def = many && x ? btn(first ? '★ default' : 'make default', async () => { await act(api.vps.makeDefault(id)); for (const d of cards.values()) d(); }, 'Used when nobody says which VPS') : '';
       head.replaceChildren(dot, info, def, btn(form.hidden ? 'Edit' : 'Close', () => { form.hidden = !form.hidden; drawHead(); }));
     }

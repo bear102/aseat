@@ -1008,7 +1008,8 @@ function showVps(list) {
   document.dispatchEvent(new Event('vpsstate')); // Settings shows it too, while it's open
 }
 api.onVpsState(showVps);
-const vpsCfg = (id) => settings.vpsList.find((c) => c.id === id) || settings.vpsList[0];
+const vpsHosts = () => settings.vpsList.filter((c) => c.kind !== 'windows'); // those that can hold sessions
+const vpsCfg = (id) => vpsHosts().find((c) => c.id === id) || vpsHosts()[0];
 // What to call a session's server: "VPS" while there's only one.
 const vpsName = (s) => (settings.vpsList.length > 1 && settings.vpsList.find((c) => c.id === s.vpsId)?.name) || 'VPS';
 const placeName = (s) => (s.host === 'vps' ? vpsName(s) : 'This PC');
@@ -1076,9 +1077,9 @@ $('#form-new').shell.onchange = () => {
 // Which server, when there are several. Starts at the selected session's, else the default one.
 function fillServers() {
   const f = $('#form-new'), cur = sessions.find((s) => s.id === activeId && s.host === 'vps')?.vpsId;
-  f.vpsId.replaceChildren(...settings.vpsList.map((c) => Object.assign(el('option', '', `${c.name} (${c.host})`), { value: c.id })));
-  if (settings.vpsList.length) f.vpsId.value = vpsCfg(cur).id;
-  $('#vps-which').hidden = settings.vpsList.length < 2;
+  f.vpsId.replaceChildren(...vpsHosts().map((c) => Object.assign(el('option', '', `${c.name} (${c.host})`), { value: c.id })));
+  if (vpsHosts().length) f.vpsId.value = vpsCfg(cur).id;
+  $('#vps-which').hidden = vpsHosts().length < 2;
 }
 $('#form-new').vpsId.onchange = () => {
   const f = $('#form-new');

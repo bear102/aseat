@@ -143,12 +143,12 @@ class SessionManager extends EventEmitter {
   _instructions(rec, env) {
     const st = this.store.data.settings;
     const extra = [terminalPrompt(), pathsPrompt(rec.host), peersPrompt(!!st.teamCode)]; // VPS sessions get atctl too (installed in ~/.aseat/bin)
-    const servers = rec.host === 'local' && st.vpsAccess !== false ? this.vps.configs() : [];
+    const servers = rec.host === 'local' && st.vpsAccess !== false ? [...this.vps.configs()].sort((a, b) => (a.kind === 'windows') - (b.kind === 'windows')) : []; // the default first
     if (servers.length) {
       extra.push(vpsPrompt(servers));
       const key = (c) => (c.key || '').replace(/\\/g, '/');
       Object.assign(env, { AT_VPS_HOST: servers[0].host, AT_VPS_KEY: key(servers[0]), AT_VPS_BASE: servers[0].baseDir });
-      servers.forEach((c, i) => { env[`AT_VPS_${i + 1}`] = [c.name, c.host, key(c), c.baseDir].join('|'); }); // for atvps --on NAME
+      servers.forEach((c, i) => { env[`AT_VPS_${i + 1}`] = [c.name, c.host, key(c), c.baseDir, c.kind || 'linux'].join('|'); }); // for atvps --on NAME
     }
     const gh = this.github?.state();
     if (gh?.connected && (rec.host === 'local' || gh.vps)) extra.push(githubPrompt(gh));

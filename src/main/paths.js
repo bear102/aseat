@@ -91,7 +91,7 @@ class Paths {
 
   async open({ host, path: p, vpsId }, line) {
     if (host !== 'vps') return this._openLocal(this._local(p), line);
-    const q = this._q(p), servers = vpsId ? [this.vps.get(vpsId)] : this.vps.all();
+    const q = this._q(p), servers = vpsId ? [this.vps.get(vpsId)] : this.vps.hosts();
     const seen = await Promise.all(servers.map(async (v) => {
       const r = await v.run(`if [ -d ${q} ]; then echo dir; elif [ -f ${q} ]; then stat -Lc %s -- ${q}; else echo none; fi`);
       return { v, kind: r.stdout.trim(), error: r.code !== 0 && (r.stderr.trim() || 'Can\'t reach the VPS') };

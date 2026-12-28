@@ -81,6 +81,25 @@ test('spawn: --vps picks the server, and a VPS session stays on its own', async 
   sh._access(recs[1], { host: 'vps', vpsId: 'vb' });
 });
 
+test('a Windows server is only for agents: no sessions, no GitHub login, never the default', async () => {
+  const { p, store, log } = pool([{ ...B, id: 'vw', name: 'win pc', kind: 'windows' }, A]);
+  store.data.sessions.push({ id: 's', host: 'vps', vpsId: 'vps' });
+  assert.equal(p.main().id, 'vps');
+  assert.match(p.save({ ...A, kind: 'windows' }).error, /has sessions/);
+  assert.equal(p.save({ ...B, id: 'vw', name: 'win pc', kind: 'windows', auth: 'password' }).changed, false); // stays on its key
+  const pc = { id: 'pc', name: 'pc', agent: 'claude', host: 'local', cwd: 'C:\\' };
+  const sp = new Spawner({ store, vps: p, sessions: { on() {}, get: () => pc, records: () => [pc], rt: new Map() } });
+  assert.match((await sp.spawn('pc', { vps: 'win pc' })).error, /can't run there.*atvps --on "win pc"/);
+  store.data.settings.githubVps = true; store.data.github = { enc: 'x' };
+  const g = new Github({ store, vps: p, crypt: {}, dir: os.tmpdir(), appConfig: {} });
+  p.get('vps').state = 'ok'; g.token = async () => ({ access: 'tok', expiresAt: Date.now() + 1e6 });
+  await g.syncVps(); assert.deepEqual(log.map((l) => l[0]), ['vps']);
+  const env = {}, m = Object.assign(Object.create(SessionManager.prototype), { store, vps: p }), text = m._instructions({ host: 'local' }, env);
+  assert.equal(env.AT_VPS_HOST, 'root@a'); assert.match(env.AT_VPS_2, /^win pc\|me@b\|.*\|windows$/);
+  assert.match(text, /Linux VPS \(root@a\)/); assert.match(text, /atvps --on "win pc" run/);
+  assert.doesNotMatch(vpsPrompt([store.data.settings.vpsList[0]]), /tmux|Linux/);
+});
+
 test('a path is opened from the right server', async () => {
   const { p, log } = pool(), paths = new Paths({ vps: p });
   p.get('vb').answer = () => ({ code: 0, stdout: 'dir', stderr: '' });
@@ -109,14 +128,18 @@ test('GitHub login: put on every server, and taken off each one', async () => {
 });
 
 test('atvps --on picks the server; the prompt only mentions it when there are several', () => {
-  const env = { ...process.env, AT_VPS_HOST: 'root@a', AT_VPS_KEY: '', AT_VPS_BASE: '/root/projects', AT_VPS_1: 'VPS|root@a||/root/projects', AT_VPS_2: 'Render box|me@b|C:/k y|/home/me/p' };
+  const env = { ...process.env, AT_VPS_HOST: 'root@a', AT_VPS_KEY: '', AT_VPS_BASE: '/root/projects', AT_VPS_1: 'VPS|root@a||/root/projects|linux', AT_VPS_2: 'Render box|me@b|C:/k y|/home/me/p|linux', AT_VPS_3: 'win pc|me@w|||windows' };
   const git = process.env.CLAUDE_CODE_GIT_BASH_PATH || 'C:\\Program Files\\Git\\bin\\bash.exe';
   const sh = (...a) => { try { return execFileSync(git, ['-c', 'ssh() { printf "<%s>" "$@"; }; export -f ssh; bash bin/atvps "$@"', 'x', ...a], { cwd: path.join(__dirname, '..'), env, encoding: 'utf8', stdio: 'pipe' }); } catch (e) { return e.stderr; } };
   assert.match(sh('run', 'ls'), /<root@a>/);
   const on = sh('--on', 'render box', 'run', 'ls'); assert.match(on, /<-i><C:\/k y>.*<me@b>/); assert.doesNotMatch(on, /root@a/);
   assert.match(sh('--on=me@b', 'claude', 'job', 'hi'), /home\/me\/p\/job/);
   assert.match(sh('--on', 'nope', 'run', 'ls'), /no server called "nope"/);
-  assert.equal(sh('list'), 'VPS (default): root@a, projects in /root/projects\nRender box: me@b, projects in /home/me/p\n');
+  assert.equal(sh('list'), 'VPS (default): root@a, projects in /root/projects\nRender box: me@b, projects in /home/me/p\nwin pc: me@w, Windows (only check, run, put, get, ssh)\n');
+  env.DIR_ON_WIN = "C:\\it's"; // through the environment: Git Bash reads a ' in Node's arguments as a quote
+  const win = execFileSync(git, ['-c', 'ssh() { printf "<%s>" "$@"; }; export -f ssh; bash bin/atvps --on "win pc" run -d "$DIR_ON_WIN" "echo \\"hi\\""'], { cwd: path.join(__dirname, '..'), env, encoding: 'utf8' }), b64 = /FromBase64String\('([^']+)'/.exec(win)[1];
+  assert.match(Buffer.from(b64, 'base64').toString(), /Set-Location -LiteralPath 'C:\\it''s' -ErrorAction Stop\necho "hi"\n/);
+  assert.match(sh('--on', 'win pc', 'task', 'x', 'y'), /doesn't work on a Windows server/);
   const env2 = {}, m = Object.assign(Object.create(SessionManager.prototype), { store: { data: { settings: {} } }, vps: pool().p });
   assert.match(m._instructions({ host: 'local' }, env2), /Render box/);
   assert.deepEqual(env2, { AT_VPS_HOST: 'root@a', AT_VPS_KEY: '', AT_VPS_BASE: '/root/projects', AT_VPS_1: env.AT_VPS_1, AT_VPS_2: env.AT_VPS_2 });

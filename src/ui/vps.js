@@ -56,9 +56,9 @@ function openVpsPage() {
   const top = el('div', 'vp-top'), info = el('span', 'sub grow', '');
   const again = btn('↻ Reconnect', () => begin(true));
   const pick = el('select'); // which server, when there are several
-  for (const c of settings.vpsList) pick.append(Object.assign(el('option', '', c.name), { value: c.id }));
-  if (settings.vpsList.length) pick.value = vpsCfg(sessions.find((s) => s.id === activeId)?.vpsId).id;
-  pick.hidden = settings.vpsList.length < 2;
+  for (const c of vpsHosts()) pick.append(Object.assign(el('option', '', c.name), { value: c.id }));
+  if (vpsHosts().length) pick.value = vpsCfg(sessions.find((s) => s.id === activeId)?.vpsId).id;
+  pick.hidden = vpsHosts().length < 2;
   pick.onchange = () => { main.hidden = true; info.textContent = ''; begin(); };
   top.append(pick, info, again, btn('Settings', () => { b.closest('dialog').close(); openSettings(); }));
   const msg = note('');
@@ -118,9 +118,9 @@ function openVpsPage() {
     rows(p);
   }
   function begin(check) {
-    const off = !settings.vpsList.length;
+    const off = !vpsHosts().length;
     again.hidden = off; msg.hidden = false; msg.className = 'note';
-    msg.textContent = off ? 'No VPS is set up yet. Add one in Settings.' : 'Connecting…';
+    msg.textContent = off ? 'No Linux VPS is set up yet. Add one in Settings.' : 'Connecting…';
     if (off) return;
     hist = [];
     if (check) api.vps.poll({ id: pick.value, force: true }); // also refreshes the status in the sidebar
