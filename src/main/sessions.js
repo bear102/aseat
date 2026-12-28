@@ -8,7 +8,7 @@ const { vpsPrompt, peersPrompt, terminalPrompt, pathsPrompt, githubPrompt } = re
 // Plain terminals. 'bash' is the VPS shell (runs in tmux on the server like VPS agents, so it survives disconnects).
 const AGENTS = ['claude', 'codex'];
 // Rate limits are per account: Claude and Codex limits never share a key, and each profile has its own.
-const limitsKey = (rec) => `${rec.agent === 'codex' ? 'codex:' : ''}${rec.profileDir || (rec.host === 'vps' ? 'vps' : 'default')}`;
+const limitsKey = (rec) => `${rec.agent === 'codex' ? 'codex:' : ''}${rec.profileDir || (rec.host === 'vps' ? rec.vpsId || 'vps' : 'default')}`;
 const SHELLS = { powershell: { exe: 'powershell', args: ['-NoLogo'] }, cmd: { exe: 'cmd', args: [] }, bash: { exe: 'bash', args: ['-l'] } };
 const BIN_DIR = path.join(__dirname, '..', '..', 'bin');
 const { RingBuffer } = require('./ringbuffer');
@@ -23,7 +23,7 @@ class SessionManager extends EventEmitter {
     this.host = host;         // pty host client (terminals live in a background process)
     this.hooks = hooks;       // builds per-session hook settings, emits hook events
     this.profiles = profiles; // resolves profile dir -> env
-    this.vps = vps;           // ssh helpers
+    this.vps = vps;           // ssh helpers, one per server (VpsPool)
     this.github = github;     // GitHub login for git inside sessions
     this.rt = new Map();      // id -> runtime { proc, buf, status, detail, unread, timer, pending, userKilled, retries }
     this.visible = new Set();
@@ -110,6 +110,7 @@ class SessionManager extends EventEmitter {
       autoName: !!opts.autoName, // named after its work (namer.js) until the user names it
       agent: opts.agent || 'claude',
       host: opts.host || 'local',
+      ...(opts.host === 'vps' ? { vpsId: opts.vpsId || this.vps.main()?.id || 'vps' } : {}), // which server
       cwd: opts.cwd,
       profileDir: opts.profileDir || null,
       worktree: opts.worktree || null,
@@ -142,9 +143,12 @@ class SessionManager extends EventEmitter {
   _instructions(rec, env) {
     const st = this.store.data.settings;
     const extra = [terminalPrompt(), pathsPrompt(rec.host), peersPrompt(!!st.teamCode)]; // VPS sessions get atctl too (installed in ~/.aseat/bin)
-    if (rec.host === 'local' && st.vpsAccess !== false && st.vpsHost) {
-      extra.push(vpsPrompt({ host: st.vpsHost, base: st.vpsBaseDir || '/root/projects' }));
-      Object.assign(env, { AT_VPS_HOST: st.vpsHost, AT_VPS_KEY: (st.vpsKey || '').replace(/\\/g, '/'), AT_VPS_BASE: st.vpsBaseDir || '/root/projects' });
+    const servers = rec.host === 'local' && st.vpsAccess !== false ? this.vps.configs() : [];
+    if (servers.length) {
+      extra.push(vpsPrompt(servers));
+      const key = (c) => (c.key || '').replace(/\\/g, '/');
+      Object.assign(env, { AT_VPS_HOST: servers[0].host, AT_VPS_KEY: key(servers[0]), AT_VPS_BASE: servers[0].baseDir });
+      servers.forEach((c, i) => { env[`AT_VPS_${i + 1}`] = [c.name, c.host, key(c), c.baseDir].join('|'); }); // for atvps --on NAME
     }
     const gh = this.github?.state();
     if (gh?.connected && (rec.host === 'local' || gh.vps)) extra.push(githubPrompt(gh));
@@ -205,21 +209,21 @@ class SessionManager extends EventEmitter {
     if (cols) rt.cols = cols;
     if (rows) rt.rows = rows;
     rt.userKilled = false;
-    if (rec.host === 'vps' && rec.agent !== 'claude') await this.vps.installAtctl().catch(() => {});
+    if (rec.host === 'vps' && rec.agent !== 'claude') await this.vps.of(rec).installAtctl().catch(() => {});
     if (rec.host === 'vps' && rec.agent === 'claude') {
       rt.starting = true;
       this._setStatus(id, 'starting', 'preparing VPS');
-      const ok = await this.vps.prepareSession(rec).catch(() => false);
+      const ok = await this.vps.of(rec).prepareSession(rec).catch(() => false);
       rt.starting = false;
-      if (!ok) { this._setStatus(id, 'error', `can't reach VPS (${this.vps.host()})`); return; }
+      if (!ok) { this._setStatus(id, 'error', `can't reach VPS (${this.vps.of(rec).host()})`); return; }
     }
     const { exe, args, env } = this._command(rec, resume);
     const task = !resume && rt.firstPrompt;
     if (task && rec.host === 'vps') { // as a file: tmux and ssh limit how long a command can be
       rt.starting = true;
-      const r = await this.vps.run(`umask 077; mkdir -p ~/.aseat && cat > ~/.aseat/${rec.id}.task`, { input: task });
+      const r = await this.vps.of(rec).run(`umask 077; mkdir -p ~/.aseat && cat > ~/.aseat/${rec.id}.task`, { input: task });
       rt.starting = false;
-      if (r.code !== 0) { this._setStatus(id, 'error', `can't reach VPS (${this.vps.host()})`); return; }
+      if (r.code !== 0) { this._setStatus(id, 'error', `can't reach VPS (${this.vps.of(rec).host()})`); return; }
     }
     let file, fargs, cwd, fenv;
 
@@ -234,9 +238,9 @@ class SessionManager extends EventEmitter {
         ' \\; set-option -s focus-events on' + // Claude Code uses focus events (and warns without them)
         ' \\; set-option -s set-clipboard on'; // programs in it can copy to the PC's clipboard (setupRemoteCopy in app.js)
       file = resolveExe('ssh');
-      fargs = ['-t', ...this.vps.sshArgs(), tmux];
+      fargs = ['-t', ...this.vps.of(rec).sshArgs(), tmux];
       cwd = process.env.USERPROFILE;
-      fenv = this.vps.sshEnv({ ...cleanEnv(), TERM: 'xterm-256color' });
+      fenv = this.vps.of(rec).sshEnv({ ...cleanEnv(), TERM: 'xterm-256color' });
     } else {
       const resolved = resolveExe(exe);
       if (!resolved) { this._setStatus(id, 'error', `${exe} not found on PATH`); return; }
@@ -342,8 +346,9 @@ class SessionManager extends EventEmitter {
     this._setStatus(id, 'reconnecting', 'connection lost, retrying');
     const delay = Math.min(30000, 1000 * 2 ** rt.retries++);
     setTimeout(async () => {
-      if (rt.userKilled || rt.proc || rt.starting || rt.restarting || !this.get(id)) return;
-      const alive = await this.vps.tmuxAlive(`at-${id}`);
+      const rec = this.get(id);
+      if (rt.userKilled || rt.proc || rt.starting || rt.restarting || !rec) return;
+      const alive = await this.vps.of(rec).tmuxAlive(`at-${id}`);
       if (alive === true) this.start(id);                       // reattach
       else if (alive === false) this._setStatus(id, 'stopped', 'agent ended on VPS');
       else this._reconnect(id);                                 // VPS unreachable: keep trying
@@ -614,7 +619,7 @@ class SessionManager extends EventEmitter {
     const rec = this.get(id);
     const rt = this._runtime(id);
     rt.userKilled = true;
-    if (rec?.host === 'vps') await this.vps.run(`tmux kill-session -t at-${id} 2>/dev/null; true`).catch(() => {});
+    if (rec?.host === 'vps') await this.vps.of(rec).run(`tmux kill-session -t at-${id} 2>/dev/null; true`).catch(() => {});
     try { rt.proc?.kill(); } catch {}
   }
 
@@ -634,7 +639,7 @@ class SessionManager extends EventEmitter {
       let resume = this.canResume(rec);
       // canResume can't see VPS files, and claude exits at once if the conversation was never saved.
       if (resume && rec.host === 'vps' && rec.agent === 'claude' && rec.transcriptPath) {
-        const r = await this.vps.run(`test -e ${shq(rec.transcriptPath)} && echo yes || echo no`).catch(() => null);
+        const r = await this.vps.of(rec).run(`test -e ${shq(rec.transcriptPath)} && echo yes || echo no`).catch(() => null);
         if (r?.code === 0 && r.stdout.trim() === 'no') resume = false;
       }
       // Full terminal reset: a killed agent leaves mouse mode, alternate screen etc. switched on.
@@ -669,12 +674,12 @@ class SessionManager extends EventEmitter {
     this._changed();
   }
 
-  // On app start: reattach VPS sessions whose tmux session is still alive.
-  async restoreVps() {
-    for (const rec of this.records().filter((r) => r.host === 'vps')) {
+  // On app start: reattach the sessions on this server whose tmux session is still alive.
+  async restoreVps(vps) {
+    for (const rec of this.records().filter((r) => r.host === 'vps' && this.vps.of(r) === vps)) {
       const rt = this._runtime(rec.id);
       if (rt.proc || rt.starting) continue; // already attached
-      const alive = await this.vps.tmuxAlive(`at-${rec.id}`);
+      const alive = await vps.tmuxAlive(`at-${rec.id}`);
       if (alive) this.start(rec.id);
       else this._setStatus(rec.id, alive === false ? 'stopped' : 'error', alive === false ? '' : 'VPS unreachable');
     }

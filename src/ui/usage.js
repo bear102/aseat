@@ -57,7 +57,7 @@ function drawStatusBar() {
   R.append(perfBox);
   if (!s) return;
   if (s.branch) sbItem(L, [`⎇ ${s.branch}${s.changes ? ` • ${s.changes}` : ''}`], 'Source control (Ctrl+Shift+G)', () => toggleGit());
-  sbItem(L, [`${s.host === 'vps' ? 'VPS · ' : ''}${s.status}${s.detail ? ': ' + s.detail : ''}`]);
+  sbItem(L, [`${s.host === 'vps' ? `${vpsName(s)} · ` : ''}${s.status}${s.detail ? ': ' + s.detail : ''}`]);
 
   const u = usage[s.id] || s.usage;
   if (u) {
@@ -69,7 +69,7 @@ function drawStatusBar() {
     if (u.tokens != null) sbItem(R, [`${fmtTokens(u.tokens)} tok`], `${u.tokens.toLocaleString()} tokens used this session`);
   }
   // Same key as limitsKey in sessions.js: Claude and Codex limits are separate accounts.
-  const key = `${s.agent === 'codex' ? 'codex:' : ''}${s.profileDir || (s.host === 'vps' ? 'vps' : 'default')}`;
+  const key = `${s.agent === 'codex' ? 'codex:' : ''}${s.profileDir || (s.host === 'vps' ? s.vpsId || 'vps' : 'default')}`;
   const lim = limits[key] || (u && { fiveHour: u.fiveHour, sevenDay: u.sevenDay });
   // Limits can be from before a restart: hide a window whose reset time has passed (its % is wrong now),
   // and say how old the numbers are when they aren't fresh.

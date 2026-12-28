@@ -29,7 +29,7 @@ class Flow extends EventEmitter {
     if (x && typeof x === 'object') return x;
     const r = this.sessions.get(x);
     if (!r) return this.seen.get(x) || null;
-    const n = { id: r.id, name: r.name, agent: r.agent, host: r.host, dir: String(r.cwd || '').split(/[\\/]/).filter(Boolean).pop() || '' };
+    const n = { id: r.id, name: r.name, agent: r.agent, host: r.host, vps: this.vpsLabel?.(r) || undefined, dir: String(r.cwd || '').split(/[\\/]/).filter(Boolean).pop() || '' };
     this.seen.set(x, n);
     return n;
   }

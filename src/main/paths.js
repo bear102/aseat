@@ -17,7 +17,7 @@ class Paths {
   // openPath(p) -> error text or '', openCode(p, line) -> { ok }, reveal(p), oldDirs(id) -> folders a session was in
   constructor({ vps, openPath, openCode, reveal, oldDirs = () => [] }) { Object.assign(this, { vps, openPath, openCode, reveal, oldDirs }); }
 
-  // Text on screen -> { host, path }, or null if it can't be a path. Network paths (\\server\share) are
+  // Text on screen -> { host, path, vpsId (for a session on a VPS) }, or null if it can't be a path. Network paths (\\server\share) are
   // refused: only looking at one makes Windows log in to that server.
   resolve(rec, text, base = rec.cwd) {
     let t = String(text || '');
@@ -29,9 +29,10 @@ class Paths {
       } catch { return null; }
     }
     const drive = /^[a-z]:[\\/]/i.test(t), onVps = rec.host === 'vps';
-    if (!drive && (onVps ? !t.includes('\\') : ONVPS.test(t) && this.vps.enabled() && !/^\/tmp\//.test(t))) {
-      if (/^~\//.test(t)) return { host: 'vps', path: `~/${path.posix.normalize(t.slice(2))}` };
-      return { host: 'vps', path: path.posix.resolve('/', rec.host === 'vps' ? rec.cwd : '/', t).replace(/(.)\/$/, '$1') };
+    if (!drive && (onVps ? !t.includes('\\') : ONVPS.test(t) && this.vps.main() && !/^\/tmp\//.test(t))) {
+      const at = onVps ? { vpsId: rec.vpsId } : {}; // a PC session may mean any server: open() looks
+      if (/^~\//.test(t)) return { host: 'vps', ...at, path: `~/${path.posix.normalize(t.slice(2))}` };
+      return { host: 'vps', ...at, path: path.posix.resolve('/', onVps ? rec.cwd : '/', t).replace(/(.)\/$/, '$1') };
     }
     if (onVps && !drive) return null;
     t = t.replace(/^~(?=$|[\\/])/, () => os.homedir())
@@ -88,16 +89,21 @@ class Paths {
     }));
   }
 
-  async open({ host, path: p }, line) {
+  async open({ host, path: p, vpsId }, line) {
     if (host !== 'vps') return this._openLocal(this._local(p), line);
-    const q = this._q(p);
-    const r = await this.vps.run(`if [ -d ${q} ]; then echo dir; elif [ -f ${q} ]; then stat -Lc %s -- ${q}; else echo none; fi`);
-    const kind = r.stdout.trim();
-    if (r.code !== 0) throw new Error(r.stderr.trim() || 'Can\'t reach the VPS');
-    if (kind === 'none') throw new Error(`Not found on the VPS:\n${p}`);
+    const q = this._q(p), servers = vpsId ? [this.vps.get(vpsId)] : this.vps.all();
+    const seen = await Promise.all(servers.map(async (v) => {
+      const r = await v.run(`if [ -d ${q} ]; then echo dir; elif [ -f ${q} ]; then stat -Lc %s -- ${q}; else echo none; fi`);
+      return { v, kind: r.stdout.trim(), error: r.code !== 0 && (r.stderr.trim() || 'Can\'t reach the VPS') };
+    }));
+    const { v, kind } = seen.find((s) => !s.error && s.kind !== 'none') || {};
+    if (!v) {
+      const errors = seen.filter((s) => s.error).map((s) => (seen.length > 1 ? `${s.v.name}: ${s.error}` : s.error));
+      throw new Error(errors.length === seen.length ? errors.join('\n') || 'No VPS is set up' : [`Not found on the VPS:\n${p}`, ...errors].join('\n'));
+    }
     if (kind === 'dir') return { ok: true, vpsDir: p };
     if (+kind > VPS_MAX) throw new Error(`That file is ${Math.round(kind / 1048576)} MB, too big to open from here. Download it from the Files panel instead.`);
-    return this._openLocal(await this._fetch(p, +kind), line);
+    return this._openLocal(await this._fetch(v, p, +kind), line);
   }
 
   show(p) { p = this._local(p); if (!fs.existsSync(p)) throw new Error(`It's not there any more:\n${p}`); this.reveal(p); return { ok: true }; }
@@ -121,7 +127,7 @@ class Paths {
   }
 
   // Copy of a VPS file in the temp folder, read-only so nobody edits it thinking it's the original.
-  async _fetch(p, size) {
+  async _fetch(vps, p, size) {
     const base = path.join(os.tmpdir(), 'aseat-vps');
     await fsp.mkdir(base, { recursive: true });
     for (const d of await fsp.readdir(base)) { // copies from earlier days
@@ -130,7 +136,7 @@ class Paths {
     }
     const name = path.posix.basename(p).replace(/[<>:"\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '') || 'file';
     const to = path.join(await fsp.mkdtemp(path.join(base, 'f-')), name);
-    await this.vps.fetch(`cat -- ${this._q(p)}`, to);
+    await vps.fetch(`cat -- ${this._q(p)}`, to);
     if ((await fsp.stat(to)).size < size) throw new Error('The download was cut short');
     await fsp.chmod(to, 0o444).catch(() => {});
     return to;

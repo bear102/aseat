@@ -110,7 +110,7 @@ async function findPaths(term, id, y) {
     if (!f || pos <= last) return;
     const e = ends[f.i];
     last = e.to[0] * 1e4 + e.to[2];
-    out.push({ from, to: [e.to[0], e.to[2]], host: f.host, path: f.path, dir: f.dir, line: e.line });
+    out.push({ from, to: [e.to[0], e.to[2]], host: f.host, vpsId: f.vpsId, path: f.path, dir: f.dir, line: e.line });
   });
   return out;
 }
@@ -118,7 +118,7 @@ async function findPaths(term, id, y) {
 // ---------- opening ----------
 async function openPathLink(id, p) {
   const say = p.host === 'vps' ? paneNote(id, `Getting ${p.path.split('/').pop()} from the VPS…`) : null;
-  const r = await api.paths.open(id, { host: p.host, path: p.path }, p.line).catch((e) => ({ ok: false, error: e.message }));
+  const r = await api.paths.open(id, { host: p.host, vpsId: p.vpsId, path: p.path }, p.line).catch((e) => ({ ok: false, error: e.message }));
   say?.remove();
   if (!r.ok) return alert(r.error);
   if (r.vpsDir) showVpsDir(id, r.vpsDir);

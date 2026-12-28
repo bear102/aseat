@@ -9,7 +9,7 @@ function openBroadcast() {
   for (const s of running) {
     const cb = input('', { type: 'checkbox', checked: !['powershell', 'cmd', 'bash'].includes(s.agent) });
     const l = el('label', 'inline');
-    l.append(cb, ` ${s.name}`, el('span', 'sub', ` · ${s.status}${s.host === 'vps' ? ' · VPS' : ''}`));
+    l.append(cb, ` ${s.name}`, el('span', 'sub', ` · ${s.status}${s.host === 'vps' ? ` · ${vpsName(s)}` : ''}`));
     boxes.push([cb, s]);
     list.append(l);
   }

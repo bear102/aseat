@@ -1,9 +1,12 @@
 // Instructions appended to the system prompt of local Claude sessions, so they can use the
 // VPS directly with `atvps` (bin/atvps) instead of asking for setup.
-function vpsPrompt({ host, base }) {
+// servers: settings.vpsList, the default first.
+function vpsPrompt(servers) {
+  const [{ host, baseDir: base }] = servers, many = servers.length > 1;
   return `## VPS access (from ASEAT)
-This session can use the user's Linux VPS (${host}) right now. SSH is already configured; never ask for IPs, keys or setup.
-Use the \`atvps\` command (it is on PATH):
+This session can use the user's Linux ${many ? `servers (${servers.length} VPSes)` : `VPS (${host})`} right now. SSH is already configured; never ask for IPs, keys or setup.
+${many ? `Servers: ${servers.map((c, i) => `"${c.name}" (${c.host}, projects in ${c.baseDir}${i ? '' : '; the default'})`).join(', ')}. Every \`atvps\` command below goes to the default one; put \`--on NAME\` first for another, e.g. \`atvps --on "${servers[1].name}" check\`. Files and jobs on one aren't on the others. If the user doesn't say which server and it matters, ask.
+` : ''}Use the \`atvps\` command (it is on PATH):
 - \`atvps check\`: connection, resources, tools, running jobs
 - \`atvps run [-d DIR] "<cmd>"\`: run a command on the VPS and wait for the output
 - \`atvps task NAME [-d DIR] "<cmd>"\`: start a long job in tmux (builds, tests, renders, training); then \`atvps status NAME\` / \`atvps logs NAME\`

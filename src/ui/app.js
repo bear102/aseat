@@ -695,9 +695,9 @@ function updatePane(s) {
   const t = terms.get(s.id);
   if (!t) return;
   t.pane.className = `pane s-${s.status}${s.id === activeId ? ' focused' : ''}${s.unread ? ' unread' : ''}${finished.has(s.id) ? ' finished' : ''}`;
-  const where = `${s.host === 'vps' ? 'VPS · ' : ''}${s.repoName || folderName(s.cwd)}${s.branch ? ' ⎇ ' + s.branch : ''}`;
+  const where = `${s.host === 'vps' ? `${vpsName(s)} · ` : ''}${s.repoName || folderName(s.cwd)}${s.branch ? ' ⎇ ' + s.branch : ''}`;
   t.title.textContent = `${s.name} · ${where} · ${s.status}${s.detail ? ' · ' + s.detail : ''}`;
-  t.title.title = `${s.host === 'vps' ? 'VPS' : 'This PC'}: ${s.cwd}`;
+  t.title.title = `${placeName(s)}: ${s.cwd}`;
   // Only rebuild the overlay when its content would change; rebuilding on every update
   // (e.g. on mousedown) destroyed the buttons mid-click so they never fired.
   const want = !s.running && ['stopped', 'error', 'exited'].includes(s.status) ? `${s.status}|${!!s.resumable}` : '';
@@ -779,7 +779,7 @@ function drawItems(box, items) {
     const it = el('div', `item s-${s.status}${s.id === activeId ? ' active' : ''}${s.unread ? ' unread' : ''}`);
     const top = el('div', 'top');
     const name = el('span', 'name', s.name);
-    it.title = `${s.host === 'vps' ? 'VPS' : 'This PC'}: ${s.cwd}`;
+    it.title = `${placeName(s)}: ${s.cwd}`;
     const acts = el('span', 'acts');
     if (s.running && s.status === 'needs' && /^permission/.test(s.detail || '')) {
       // Quick answer without opening the session: Enter = highlighted option (normally "Yes"), Esc = decline.
@@ -795,7 +795,7 @@ function drawItems(box, items) {
     const sub = el('div', 'sub');
     const prof = profiles.find((p) => p.dir === s.profileDir);
     if (prof && !prof.isDefault) { const c = el('span', 'chip', prof.name); c.style.background = prof.color; sub.append(c); }
-    if (s.host === 'vps') { const c = el('span', 'chip', 'VPS'); c.style.background = '#c678dd'; sub.append(c); }
+    if (s.host === 'vps') { const c = el('span', 'chip', vpsName(s)); c.style.background = '#c678dd'; sub.append(c); }
     if (s.agent === 'codex') { const c = el('span', 'chip', 'codex'); c.style.background = '#56b6c2'; sub.append(c); }
     if (['powershell', 'cmd', 'bash'].includes(s.agent)) { const c = el('span', 'chip', { cmd: 'cmd', powershell: 'PS', bash: 'bash' }[s.agent]); c.style.background = '#8b949e'; sub.append(c); }
     if (s.spawnedByName) { const c = el('span', 'chip', `↳ ${s.spawnedByName}`); c.style.background = '#8b949e'; c.title = `Started by "${s.spawnedByName}"`; sub.append(c); }
@@ -824,7 +824,7 @@ function select(id, rerender = true) {
   activeId = id;
   keepBorder = null;
   clearFinished(id);
-  if (sessions.find((s) => s.id === id)?.host === 'vps') api.vps.poll({ maxAge: 15000 });
+  if (sessions.find((s) => s.id === id)?.host === 'vps') api.vps.poll({ id: sessions.find((s) => s.id === id).vpsId, maxAge: 15000 });
   renderList();
   if (rerender || settings.layout !== 'grid') render(); else for (const s of sessions) updatePane(s);
   terms.get(id)?.term.focus();
@@ -899,7 +899,7 @@ function sessionMenu(s, x, y) {
     m.append(b);
   };
   const sep = () => m.append(el('hr'));
-  m.append(el('div', 'menu-sec', `${local ? 'This PC' : 'VPS'} · ${folderName(s.cwd)}`));
+  m.append(el('div', 'menu-sec', `${placeName(s)} · ${folderName(s.cwd)}`));
   if (local) {
     item('📂 Open folder in File Explorer', async () => { const err = await api.open(s.cwd); if (err) alert(err); });
     item('⌨ Open in VS Code', async () => { const r = await api.openInCode(s.cwd); if (!r.ok) alert(r.error); });
@@ -994,18 +994,31 @@ api.onSessions((list) => {
   else for (const s of list) updatePane(s);
 });
 api.onFocusSession((id) => select(id));
-function showVps(s, err) {
-  const p = $('#vps-pill');
-  p.textContent = `VPS: ${{ ok: 'up', unknown: 'checking…', checking: 'checking…' }[s] || s}`;
-  p.className = { ok: 'ok', down: 'bad' }[s] || '';
-  p.title = `${s === 'off' ? 'No VPS set up (Settings)' : s === 'down' ? `Can't reach the VPS${err ? `: ${err}` : ''}` : 'Checked every minute'}\nClick for its performance`;
+// The user's servers: [{ id, name, state, error }], the default first.
+let vpsStates = [];
+const VPS_STATE = { ok: 'up', unknown: 'checking…', checking: 'checking…' };
+function showVps(list) {
+  vpsStates = list;
+  const p = $('#vps-pill'), up = list.filter((v) => v.state === 'ok').length, down = list.filter((v) => v.state === 'down');
+  p.textContent = `VPS: ${!list.length ? 'off' : list.length === 1 ? VPS_STATE[list[0].state] || list[0].state : `${up}/${list.length} up`}`;
+  p.className = down.length ? 'bad' : list.length && up === list.length ? 'ok' : '';
+  const lines = list.length > 1 ? list.map((v) => `${v.name}: ${VPS_STATE[v.state] || v.state}${v.error ? ` (${v.error})` : ''}`)
+    : down.map((v) => `Can't reach the VPS${v.error ? `: ${v.error}` : ''}`);
+  p.title = [...(list.length ? lines : ['No VPS set up (Settings)']), ...(list.length && !down.length ? ['Checked every minute'] : []), 'Click for performance'].join('\n');
+  document.dispatchEvent(new Event('vpsstate')); // Settings shows it too, while it's open
 }
 api.onVpsState(showVps);
+const vpsCfg = (id) => settings.vpsList.find((c) => c.id === id) || settings.vpsList[0];
+// What to call a session's server: "VPS" while there's only one.
+const vpsName = (s) => (settings.vpsList.length > 1 && settings.vpsList.find((c) => c.id === s.vpsId)?.name) || 'VPS';
+const placeName = (s) => (s.host === 'vps' ? vpsName(s) : 'This PC');
+const placeKey = (s) => (s.host === 'vps' ? s.vpsId : 'local'); // one per machine (settings.recentDirs has these keys)
 
 // ---------- new session ----------
 // host: 'local' or 'vps'. For VPS the folder defaults to <vps projects dir>/<name of the current local folder>.
 async function openNew(host = 'local') {
   const f = $('#form-new');
+  fillServers();
   profiles = await api.profiles.list();
   setShellMode(false);
   fillProfiles();
@@ -1039,6 +1052,7 @@ function setShellMode(on) {
 function openNewShell(kind) {
   const f = $('#form-new');
   setShellMode(true);
+  fillServers();
   $('#new-error').textContent = '';
   f.shell.value = kind;
   setShellHost();
@@ -1049,7 +1063,7 @@ function openNewShell(kind) {
 function setShellHost() {
   const f = $('#form-new');
   f.host.value = f.shell.value === 'vps' ? 'vps' : 'local';
-  f.cwd.value = shellDir(f.shell.value);
+  f.cwd.value = shellDir(f.shell.value, null, f.vpsId.value);
   $('#new-error').textContent = '';
   recentFilter = ''; recentIdx = -1; cwdTouched = true;
   inspectSeq++; offloadInfo = null; // drop a repo check still running from the agent form
@@ -1059,12 +1073,25 @@ $('#form-new').shell.onchange = () => {
   const f = $('#form-new');
   if ((f.shell.value === 'vps') !== (f.host.value === 'vps')) setShellHost(); // PowerShell <-> cmd keeps the folder
 };
+// Which server, when there are several. Starts at the selected session's, else the default one.
+function fillServers() {
+  const f = $('#form-new'), cur = sessions.find((s) => s.id === activeId && s.host === 'vps')?.vpsId;
+  f.vpsId.replaceChildren(...settings.vpsList.map((c) => Object.assign(el('option', '', `${c.name} (${c.host})`), { value: c.id })));
+  if (settings.vpsList.length) f.vpsId.value = vpsCfg(cur).id;
+  $('#vps-which').hidden = settings.vpsList.length < 2;
+}
+$('#form-new').vpsId.onchange = () => {
+  const f = $('#form-new');
+  if (isShellForm()) return setShellHost();
+  f.cwd.value = ''; cwdTouched = false; recentFilter = ''; recentIdx = -1; // a folder on the other server
+  f.host.onchange();
+};
 $('#btn-cancel-new').onclick = () => $('#dlg-new').close();
 
 // ----- VPS offload: which local repo gets copied, shown before anything happens -----
 let cwdTouched = false;   // the user typed a VPS folder: stop deriving it from the repo name
 let offloadInfo = null;   // result of api.git.inspect for the chosen local folder
-const vpsBase = () => (settings.vpsBaseDir || '/root/projects').replace(/\/$/, '');
+const vpsBase = (id = $('#form-new').vpsId.value) => (vpsCfg(id)?.baseDir || '/root/projects').replace(/(.)\/$/, '$1');
 function localAgents() {
   return sessions.filter((s) => s.host === 'local' && !['powershell', 'cmd', 'bash'].includes(s.agent))
     .sort((a, b) => (b.lastActivity || 0) - (a.lastActivity || 0));
@@ -1139,8 +1166,12 @@ $('#form-new').host.onchange = async () => {
     if (!f.cwd.value.startsWith('/')) { f.cwd.value = ''; cwdTouched = false; } // a PC path means nothing on the VPS
     if (!isShellForm()) inspectOffload();
     f.cwd.setAttribute('list', 'vps-dirs');
-    f.cwd.placeholder = (settings.vpsBaseDir || '/root/projects') + '/<name>';
-    const dirs = await api.vps.projects().catch(() => []);
+    f.cwd.placeholder = vpsBase() + '/<name>';
+    const id = f.vpsId.value;
+    vpsDirs = [];
+    drawRecentDirs();
+    const dirs = await api.vps.projects(id).catch(() => []);
+    if (f.vpsId.value !== id) return; // another server was picked meanwhile
     vpsDirs = dirs;
     drawRecentDirs();
     $('#vps-dirs').textContent = '';
@@ -1155,14 +1186,15 @@ $('#btn-browse2').onclick = async () => { const d = await api.pickFolder($('#for
 // then the VPS projects. Type to filter (Enter takes the first match), ↑/↓ to step through it, click to
 // pick, right-click to remove a recent one. Recent local folders that no longer exist drop out.
 const recentShown = () => (isShellForm() ? 8 : 5); // the terminal form is short, so there's room for more
-let vpsDirs = [];        // project folders on the VPS, once loaded
+let vpsDirs = [];        // project folders on the chosen VPS, once loaded
+const formPlace = () => placeKey({ host: $('#form-new').host.value, vpsId: $('#form-new').vpsId.value });
 const sameDir = (host, a, b) => (host === 'local' ? a.toLowerCase() === b.toLowerCase() : a === b);
 let recentFilter = '';   // what the user typed in the Folder field ('' = show the newest)
 let recentIdx = -1;      // row picked with the arrow keys
 function recentList() {
-  const f = $('#form-new'), host = f.host.value;
+  const host = formPlace();
   const all = [];
-  for (const d of [...(settings.recentDirs?.[host] || []), ...sessions.filter((s) => s.host === host).map((s) => s.cwd), ...(host === 'vps' ? vpsDirs : [])]) {
+  for (const d of [...(settings.recentDirs?.[host] || []), ...sessions.filter((s) => placeKey(s) === host).map((s) => s.cwd), ...(host === 'local' ? [] : vpsDirs)]) {
     if (d && !all.some((x) => sameDir(host, x, d))) all.push(d);
   }
   const q = recentFilter.trim().toLowerCase();
@@ -1174,7 +1206,7 @@ function shortPath(d) {
   return home && parent.toLowerCase().startsWith(home.toLowerCase()) ? '~' + parent.slice(home.length) : parent;
 }
 function drawRecentDirs() {
-  const f = $('#form-new'), box = $('#recent-dirs'), host = f.host.value;
+  const f = $('#form-new'), box = $('#recent-dirs'), host = formPlace();
   box.replaceChildren();
   const list = recentList(), shown = list.slice(0, recentShown());
   if (!shown.length) return;
@@ -1246,10 +1278,10 @@ $('#form-new').addEventListener('submit', async (e) => {
   if (recentFilter && !/[\\/]/.test(cwd)) cwd = recentList()[0] || cwd; // typed part of a name: first match
   if (isShellForm()) {
     $('#btn-create').disabled = true;
-    const r = await createShell(f.shell.value, cwd, f.elements['name'].value.trim()).catch((err) => ({ ok: false, error: err.message || String(err) }));
+    const r = await createShell(f.shell.value, cwd, f.elements['name'].value.trim(), f.vpsId.value).catch((err) => ({ ok: false, error: err.message || String(err) }));
     $('#btn-create').disabled = false;
     if (!r.ok) { $('#new-error').textContent = r.error; return; }
-    rememberDir(f.host.value, cwd);
+    rememberDir(formPlace(), cwd);
     $('#dlg-new').close();
     f.elements['name'].value = '';
     selectNew(r.id);
@@ -1263,7 +1295,7 @@ $('#form-new').addEventListener('submit', async (e) => {
   }
   $('#btn-create').disabled = true;
   const r = await api.session.create({
-    agent: f.agent.value, host: f.host.value, cwd,
+    agent: f.agent.value, host: f.host.value, vpsId: f.host.value === 'vps' ? f.vpsId.value : null, cwd,
     autoName: !f.elements['name'].value.trim(),
     name: f.elements['name'].value.trim() || cwd.split(/[\\/]/).filter(Boolean).pop() || 'session',
     profileDir: f.host.value === 'local' ? f.profileDir.value || null : null,
@@ -1273,7 +1305,7 @@ $('#form-new').addEventListener('submit', async (e) => {
   });
   $('#btn-create').disabled = false;
   if (!r.ok) { $('#new-error').textContent = r.error; return; }
-  if (cwd) rememberDir(f.host.value, cwd);
+  if (cwd) rememberDir(formPlace(), cwd);
   $('#dlg-new').close();
   f.elements['name'].value = ''; f.extraArgs.value = ''; f.useWorktree.checked = false; f.worktree.value = '';
   selectNew(r.id);
@@ -1324,18 +1356,18 @@ $('#btn-new-vps').onclick = () => openNew('vps');
 
 // Plain terminals (no agent). Suggested folder: the given (else the selected) session's if it's on the
 // same machine, else the home folder / VPS projects folder.
-function shellDir(kind, from) {
+function shellDir(kind, from, vpsId) {
   const src = from || sessions.find((s) => s.id === activeId);
-  if (kind === 'vps') return (src?.host === 'vps' && src.cwd) || settings.vpsBaseDir || '/root/projects';
+  if (kind === 'vps') return (src?.host === 'vps' && (!vpsId || src.vpsId === vpsId) && src.cwd) || vpsBase(vpsId);
   return (src?.host === 'local' && src.cwd) || init0.home;
 }
-function createShell(kind, cwd, name) {
-  return kind === 'vps' ? api.session.create({ agent: 'bash', host: 'vps', cwd, name: name || 'VPS shell' })
+function createShell(kind, cwd, name, vpsId) {
+  return kind === 'vps' ? api.session.create({ agent: 'bash', host: 'vps', vpsId, cwd, name: name || `${vpsName({ vpsId })} shell` })
     : api.session.create({ agent: kind, host: 'local', cwd, name: name || (kind === 'cmd' ? 'cmd' : 'PowerShell') });
 }
 // Right-click menu: open one right away in that session's folder.
 async function newShell(kind, from) {
-  const r = await createShell(kind, shellDir(kind, from));
+  const r = await createShell(kind, shellDir(kind, from), '', from?.vpsId);
   if (r.ok) selectNew(r.id); else alert(r.error);
 }
 // "+ New" dropdown
@@ -1398,7 +1430,7 @@ $('#btn-restart-all').onclick = async () => {
   settings = init.settings; profiles = init.profiles;
   loadBoards(init.sessions);
   sessions = inBoardOrder(init.sessions);
-  showVps(init.vpsState, init.vpsError);
+  showVps(init.vps);
   activeId = boardPick(board());
   renderList();
   render();

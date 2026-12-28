@@ -50,7 +50,7 @@ async function gitRefresh(force) {
 // Which repository the panel is showing: name, where (PC/VPS), full path, origin, and the session it follows.
 function repoBar(s, st) {
   const bar = el('div', 'gp-repo');
-  const where = s.host === 'vps' ? 'VPS' : 'This PC';
+  const where = placeName(s);
   const top = el('div', 'gp-repo-name');
   top.append(el('b', '', `📁 ${st.repoName || folderName(s.cwd)}`), el('span', 'chip ' + (s.host === 'vps' ? 'vps' : 'pc'), where));
   const path = el('div', 'gp-repo-path', st.root || s.cwd);

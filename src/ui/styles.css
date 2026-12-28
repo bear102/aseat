@@ -214,6 +214,7 @@ input[type=color] { width: 32px; height: 26px; padding: 0; border: none; backgro
 .grid-col { position: relative; display: grid; gap: 4px; min-width: 0; min-height: 0; }
 
 /* Team */
+[hidden] { display: none !important; }
 #vps-pill { cursor: pointer; opacity: .8; }
 #vps-pill.ok { color: #6c6; } #vps-pill.bad { color: #d96; }
 #team-pill { cursor: pointer; margin-left: 8px; opacity: .8; }
@@ -257,6 +258,13 @@ input[type=color] { width: 32px; height: 26px; padding: 0; border: none; backgro
 .fx-note { display: flex; align-items: center; gap: 6px; color: #999; font-size: 11px; }
 .fx-note > span { flex: 1; min-width: 0; padding: 3px 0 3px 8px; overflow-wrap: anywhere; }
 .fx-note.error { color: #f85149; }
+
+/* VPS list in Settings */
+.vps-card { border: 1px solid #2c2c2c; border-radius: 4px; padding: 0 8px; margin-bottom: 6px; }
+.vps-card .row-item { border-bottom: 0; }
+.vps-card .dot { width: 8px; height: 8px; border-radius: 50%; background: #666; flex: none; }
+.vps-card .dot.ok { background: #6c6; } .vps-card .dot.down { background: #d96; }
+.vps-form { border-top: 1px solid #262626; padding: 8px 0; }
 
 /* VPS performance page */
 .vp-top { display: flex; align-items: center; gap: 6px; margin: 8px 0; }

@@ -291,7 +291,7 @@ async function openFlow() {
         c.fill(); c.globalAlpha = al;
       }
       const left = -cw / 2 + (dot ? 26 : 13), w = cw / 2 - 10 - left;
-      const sub = [FL_AGENT[n.agent] ?? n.agent, n.host === 'vps' ? 'VPS' : '', n.dir].filter(Boolean).join(' · ');
+      const sub = [FL_AGENT[n.agent] ?? n.agent, n.host === 'vps' ? n.vps || 'VPS' : '', n.dir].filter(Boolean).join(' · ');
       c.textBaseline = 'middle';
       c.font = `600 13px ${FONT}`; c.fillStyle = '#eee'; c.fillText(fit(nameOf(n), w), left, sub ? -7 : 0);
       c.font = `11px ${FONT}`; c.fillStyle = '#8b8b8b'; if (sub) c.fillText(fit(sub, w), left, 11);

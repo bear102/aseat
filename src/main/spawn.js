@@ -74,18 +74,26 @@ class Spawner {
     if (depth > MAX_DEPTH) return no('this session was itself started by a spawned session, so it can\'t spawn more. Do the work here, or ask the session that started you.');
 
     // Where
-    if (host === 'vps' && caller.host === 'local' && (!this.store.data.settings.vpsHost || this.store.data.settings.vpsAccess === false)) {
+    if (host === 'vps' && caller.host === 'local' && (!this.vps.main() || this.store.data.settings.vpsAccess === false)) {
       return no('the user hasn\'t allowed PC sessions to use the VPS (Settings > VPS)');
     }
-    if (host === 'vps' && this.vps.state !== 'ok') {
-      const c = await this.vps.check();
-      if (!c.ok) return no(`VPS not reachable: ${c.error || c.state}`);
+    // Which server: a VPS session stays on its own; a PC session may name one (--vps=NAME), else the default.
+    let server = null;
+    if (host === 'vps') {
+      const named = typeof p.vps === 'string' && p.vps ? this.vps.find(p.vps) : undefined;
+      if (named === null) return no(`no VPS called "${p.vps}" (there is: ${this.vps.all().map((v) => v.name).join(', ')})`);
+      server = caller.host === 'vps' ? this.vps.of(caller) : named || this.vps.main();
+      if (named && named !== server) return no('a session on a VPS can only start sessions on that same VPS');
+      if (server.state !== 'ok') {
+        const c = await server.check();
+        if (!c.ok) return no(`VPS not reachable: ${c.error || c.state}`);
+      }
     }
-    let cwd = p.dir || (caller.host === host ? caller.cwd : this.store.data.settings.vpsBaseDir || '/root/projects');
+    let cwd = p.dir || (caller.host === host ? caller.cwd : server.base());
     if (host === 'vps') {
       if (!cwd.startsWith('/')) return no('--dir must be a full path on the VPS');
       cwd = path.posix.normalize(cwd);
-      const t = await this.vps.run(`cd ${shq(cwd)} && pwd -P`);
+      const t = await server.run(`cd ${shq(cwd)} && pwd -P`);
       if (t.code !== 0) return no(`folder not found on the VPS: ${cwd}`);
       cwd = t.stdout.trim() || cwd;
     } else {
@@ -105,21 +113,21 @@ class Spawner {
     if (level > ASK && level < FULL && (host !== caller.host || !inside(cwd, [caller.cwd], host))) level = ASK;
 
     const name = this._name(p.name || `${agent}-${path.basename(cwd) || 'root'}`);
-    const opts = { name, autoName: !p.name && !shell, agent, host, cwd, profileDir: this._profile(caller, agent, host),
+    const opts = { name, autoName: !p.name && !shell, agent, host, vpsId: server?.id, cwd, profileDir: this._profile(caller, agent, host),
       spawnedBy: caller.id, spawnedByName: caller.name, spawnDepth: depth };
     if (agent === 'claude') opts.permissionMode = CLAUDE_MODE[level];
     if (agent === 'codex') Object.assign(opts, { sandbox: level >= EDITS ? 'workspace-write' : 'read-only', sandboxNetwork: level === FULL });
 
     let tree = null;
     if (p.worktree) {
-      const w = await this._worktree(host, cwd, name);
+      const w = await this._worktree(server, cwd, name);
       if (!w.ok) return w;
       opts.cwd = tree = w.dir;
     }
     if (prompt) {
       opts.firstPrompt = shell ? prompt : `[task from session "${caller.name}"]\n${prompt}\n\n(When you finish, end with a short summary: "${caller.name}" reads your last answer.)`;
     }
-    if (host === 'vps') this.vps.startTail();
+    server?.startTail();
     const rec = this.sessions.create(opts);
     const rt = this.sessions._runtime(rec.id);
     const banner = `\x1b[90m[started by session "${caller.name}"]\x1b[0m\r\n`;
@@ -127,7 +135,7 @@ class Spawner {
     if (!shell) this._watch(rec.id);
     else if (prompt) this._shellCommand(rec.id, prompt);
     await this.publish().catch(() => {});
-    return { ok: true, id: rec.id, name, agent, host, cwd: opts.cwd, worktree: tree, task: !!prompt,
+    return { ok: true, id: rec.id, name, agent, host, vps: this.vps.label(rec), cwd: opts.cwd, worktree: tree, task: !!prompt,
       mode: agent === 'claude' ? opts.permissionMode : opts.sandbox || null };
   }
 
@@ -144,7 +152,7 @@ class Spawner {
     const file = rec.transcriptPath || (rec.host === 'local' && this.codexUsage?.files.get(rec.id)?.file);
     let text = '';
     try {
-      if (file && rec.host === 'vps') text = (await this.vps.run(`tail -c ${replies.TAIL} ${shq(file)}`)).stdout;
+      if (file && rec.host === 'vps') text = (await this.vps.of(rec).run(`tail -c ${replies.TAIL} ${shq(file)}`)).stdout;
       else if (file) text = replies.readTail(file);
     } catch {}
     const last = (re) => [...text.matchAll(re)].pop()?.[1];
@@ -178,8 +186,8 @@ class Spawner {
     return this.sessions.uniqueName(want);
   }
 
-  async _worktree(host, cwd, name) {
-    const git = (...a) => (host === 'vps' ? this.vps.run(`git -C ${shq(cwd)} ${a.map(shq).join(' ')}`, { timeout: 60000 }) : run('git', ['-C', cwd, ...a]));
+  async _worktree(server, cwd, name) {
+    const git = (...a) => (server ? server.run(`git -C ${shq(cwd)} ${a.map(shq).join(' ')}`, { timeout: 60000 }) : run('git', ['-C', cwd, ...a]));
     const top = await git('rev-parse', '--show-toplevel');
     if (top.code !== 0) return { ok: false, error: `--worktree needs a git repository: ${cwd}` };
     const slug = name.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/\.{2,}/g, '.').replace(/^[-.]+|[-.]+$/g, '') || 'spawned';
@@ -187,7 +195,7 @@ class Spawner {
     let err = '';
     for (let i = 1; i <= 20; i++) { // left over from an earlier session with this name: take the next one
       const n = i === 1 ? slug : `${slug}-${i}`;
-      const dir = (host === 'vps' ? path.posix : path).join(root, '.worktrees', n);
+      const dir = (server ? path.posix : path).join(root, '.worktrees', n);
       const r = await git('worktree', 'add', dir, '-b', n);
       if (r.code === 0) return { ok: true, dir };
       err = r.stderr.trim();

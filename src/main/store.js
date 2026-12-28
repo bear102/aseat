@@ -18,9 +18,7 @@ class Store {
       sessions: [],          // saved session records (see sessions.js)
       profiles: [],          // user overrides: { dir, name, color, hidden }
       settings: {
-        vpsHost: 'vps',      // ssh host alias or user@ip
-        vpsKey: '',          // optional private key file (when no ~/.ssh/config entry)
-        vpsBaseDir: '/root/projects',
+        // vpsList: servers, the first one is the default (see migrate below and VpsPool in vps.js)
         fontSize: 14,
         defaultProfile: null,
         alerts: 'all',       // which events alert: 'all' (needs you + done) | 'needs' | 'off'
@@ -39,10 +37,10 @@ class Store {
         const d = JSON.parse(fs.readFileSync(f, 'utf8'));
         // Before alerts/chime existed, notify:false meant "no alerts at all".
         if (d.settings && d.settings.alerts === undefined && d.settings.notify === false) d.settings.alerts = 'off';
-        return { ...defaults, ...d, settings: { ...defaults.settings, ...(d.settings || {}) } };
+        return migrate({ ...defaults, ...d, settings: { ...defaults.settings, ...(d.settings || {}) } });
       } catch {}
     }
-    return defaults;
+    return migrate(defaults);
   }
 
   save() {
@@ -59,4 +57,18 @@ class Store {
   }
 }
 
-module.exports = { Store };
+// There used to be one VPS, in settings.vpsHost etc. It becomes the first server, with the id "vps", which
+// is also the key its recent folders and usage limits already have.
+function migrate(d) {
+  const s = d.settings;
+  if (!Array.isArray(s.vpsList)) {
+    const host = s.vpsHost ?? 'vps';
+    s.vpsList = host ? [{ id: 'vps', name: 'VPS', host, key: s.vpsKey || '', auth: s.vpsAuth || 'key', passwordEnc: s.vpsPasswordEnc || '', baseDir: s.vpsBaseDir || '/root/projects' }] : [];
+  }
+  for (const k of ['vpsHost', 'vpsKey', 'vpsAuth', 'vpsPasswordEnc', 'vpsBaseDir']) delete s[k];
+  if (d.githubVpsClean === true) d.githubVpsClean = { vps: true };
+  for (const r of d.sessions) if (r.host === 'vps') r.vpsId ||= 'vps';
+  return d;
+}
+
+module.exports = { Store, migrate };

@@ -21,7 +21,7 @@ function cleanEnv() {
   const env = { ...process.env };
   for (const k of Object.keys(env)) {
     if (['NO_COLOR', 'FORCE_COLOR', 'CLAUDECODE', 'CLAUDE_PID', 'GIT_TERMINAL_PROMPT', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME'].includes(k) ||
-        k.startsWith('CLAUDE_CODE_') || k.startsWith('ELECTRON_')) delete env[k];
+        k.startsWith('CLAUDE_CODE_') || k.startsWith('AT_VPS_') || k.startsWith('ELECTRON_')) delete env[k];
   }
   return env;
 }

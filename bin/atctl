@@ -43,7 +43,7 @@ function spawnArgs(argv) {
     else if (f === '--dir' || f === '-d') p.dir = val();
     else if (f === '--file' || f === '-f') p.file = val();
     else if (f === '--worktree' || f === '-w') p.worktree = true;
-    else if (f === '--vps') p.vps = true;
+    else if (f === '--vps') p.vps = v || true; // --vps=NAME: which one
     else if (f === '--') { words.push(...argv.slice(i + 1)); break; }
     else if (/^-./.test(argv[i])) usage(`unknown option ${argv[i]}`);
     else words.push(argv[i]);
@@ -93,7 +93,7 @@ if (cmd === 'list') {
   if (!list.length) return console.log('(no sessions)');
   for (const s of list) {
     const self = s.id === me ? ' (you)' : '';
-    const where = `${s.host === 'vps' ? 'vps:' : ''}${path.basename(s.cwd || '')}${s.branch ? '@' + s.branch : ''}`;
+    const where = `${s.host === 'vps' ? `vps${s.vps ? '/' + s.vps : ''}:` : ''}${path.basename(s.cwd || '')}${s.branch ? '@' + s.branch : ''}`;
     const warn = s.conflicts?.length ? ` ⚠ same files as ${s.conflicts.join(', ')}` : '';
     const term = ['powershell', 'cmd', 'bash'].includes(s.agent) ? ` (${s.agent} terminal)` : '';
     console.log(`${s.name}${self}${term} ${s.id} [${s.status}, ${ago(s.lastActivity)}] ${where}${s.changes ? ` +${s.changes} files` : ''}${warn}` +
@@ -111,7 +111,7 @@ if (cmd === 'list') {
     if (!r.ok) { console.error(`atctl: ${r.error}`); process.exit(1); }
     if (cmd === 'close') console.log(`closed "${r.to}"${r.worktree ? `\nIts worktree is still there: ${r.worktree}` : ''}`);
     else {
-      console.log(`started "${r.name}" (id ${r.id}): ${r.agent}${r.mode ? `, ${r.mode}` : ''}, in ${r.host === 'vps' ? 'vps:' : ''}${r.cwd}`);
+      console.log(`started "${r.name}" (id ${r.id}): ${r.agent}${r.mode ? `, ${r.mode}` : ''}, in ${r.host === 'vps' ? `vps${r.vps ? '/' + r.vps : ''}:` : ''}${r.cwd}`);
       if (r.worktree) console.log('It has its own worktree and branch, from the last commit: uncommitted changes are not in it.');
       if (r.agent === 'claude' || r.agent === 'codex') console.log(`${r.task ? '' : `Give it work: atctl send ${r.id} "..."\n`}Then: atctl wait ${r.id} && atctl reply ${r.id}   (when you no longer need it: atctl close ${r.id})`);
     }
@@ -202,7 +202,7 @@ if (cmd === 'list') {
       --name, -n NAME    default: <agent>-<folder>
       --dir, -d DIR      default: your folder
       --worktree, -w     own git worktree and branch (from the last commit), so you don't edit the same files
-      --vps              on the user's VPS (always the case when you run there)
+      --vps, --vps=NAME  on the user's VPS: the default one, or the one with that name (when you run on a VPS: that one)
       --file, -f FILE    read the task from a file (- for stdin). Use this for several lines in PowerShell/cmd
       Its rights are never higher than yours; the user answers its permission prompts. At most 4 open at once.
   atctl run [--wait SECONDS] NAME "command"   run one command in an open terminal (powershell, cmd, bash) that is

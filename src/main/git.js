@@ -7,7 +7,7 @@ class Git {
 
   async _git(rec, args, { timeout = 60000 } = {}) {
     if (rec.host === 'vps') {
-      return this.vps.run(`${VPS_GIT_ENV}cd ${shq(rec.cwd)} && git ${args.map(shq).join(' ')}`, { timeout });
+      return this.vps.of(rec).run(`${VPS_GIT_ENV}cd ${shq(rec.cwd)} && git ${args.map(shq).join(' ')}`, { timeout });
     }
     return run('git', ['-C', rec.cwd, ...args], { timeout, env: { ...process.env, ...this.github?.sessionEnv(process.env) } });
   }

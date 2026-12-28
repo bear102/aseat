@@ -37,7 +37,7 @@ class Shells {
 
   _access(caller, rec) {
     if (!caller) throw new Error('this only works inside an ASEAT session');
-    if (caller.host === 'vps' && rec.host !== 'vps') throw new Error('a session on the VPS can\'t use terminals on the PC');
+    if (caller.host === 'vps' && (rec.host !== 'vps' || rec.vpsId !== caller.vpsId)) throw new Error('a session on a VPS can only use terminals on that same VPS');
     if (caller.host !== 'vps' && rec.host === 'vps' && this.store.data.settings.vpsAccess === false) throw new Error('the user hasn\'t allowed PC sessions to use the VPS (Settings > VPS)');
   }
 
@@ -83,7 +83,7 @@ class Shells {
 
   async _vpsScreen(rec, mark) {
     const id = `at-${rec.id}`;
-    const r = await this.vps.run(`tmux display-message -p -t ${id} '#{cursor_x} #{cursor_y} #{history_size} #{pane_width} #{pane_current_command}' && tmux capture-pane -p -S -${VPS_LINES} -t ${id}`);
+    const r = await this.vps.of(rec).run(`tmux display-message -p -t ${id} '#{cursor_x} #{cursor_y} #{history_size} #{pane_width} #{pane_current_command}' && tmux capture-pane -p -S -${VPS_LINES} -t ${id}`);
     if (r.code !== 0) throw new Error(`couldn't read the terminal on the VPS: ${r.stderr.trim() || 'ssh failed'}`);
     const i = r.stdout.indexOf('\n');
     const [x, cy, hist, cols, ...cmd] = r.stdout.slice(0, i).trim().split(' ');

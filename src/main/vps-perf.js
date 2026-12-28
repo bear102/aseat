@@ -66,13 +66,15 @@ function parse(sec, info, prev) {
 }
 
 class VpsPerf extends EventEmitter {
-  constructor(vps) { super(); this.vps = vps; this.proc = null; this.on_ = false; }
+  constructor() { super(); this.vps = null; this.proc = null; this.on_ = false; }
 
-  start() { this.stop(); this.on_ = true; this._open(); }
+  // One server at a time. What it emits carries that server's id.
+  start(vps) { this.stop(); this.vps = vps; this.on_ = true; this._open(); }
   stop() { this.on_ = false; clearTimeout(this.timer); const p = this.proc; this.proc = null; p?.kill(); }
 
   _open() {
-    if (!this.vps.enabled()) return;
+    if (!this.vps?.enabled()) return;
+    const id = this.vps.id, emit = (r) => this.emit('perf', { ...r, vpsId: id });
     const p = this.proc = spawn(this.vps._ssh(), [...this.vps.batchArgs(), ...this.vps.sshArgs(), SCRIPT], { windowsHide: true, env: this.vps.sshEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
     let buf = '', err = '', info = {}, sec = null, cur = null, prev = null, linux = true;
     p.stdout.setEncoding('utf8');
@@ -82,9 +84,9 @@ class VpsPerf extends EventEmitter {
       const lines = buf.split('\n'); buf = lines.pop();
       for (const l of lines) {
         if (l === '!end') {
-          try { const r = parse(sec, info, prev); prev = r.raw; if (r.out) this.emit('perf', r.out); } catch {} // a cut-off block: wait for the next
+          try { const r = parse(sec, info, prev); prev = r.raw; if (r.out) emit(r.out); } catch {} // a cut-off block: wait for the next
           sec = null;
-        } else if (l === '!nolinux') { linux = false; this.emit('perf', { error: 'This page only works with Linux servers.' }); }
+        } else if (l === '!nolinux') { linux = false; emit({ error: 'This page only works with Linux servers.' }); }
         else if (l.startsWith('!info ')) { const [, cores, page, hz, host] = l.split(' '); Object.assign(info, { cores: +cores || 1, page: +page || 4096, hz: +hz || 100, host }); }
         else if (l.startsWith('!os ')) info.os = l.slice(4);
         else if (/^!(cpu|load|mem|disk|net|tmux|ps)$/.test(l)) { sec ||= { cpu: [], load: [], mem: [], disk: [], net: [], tmux: [], ps: [] }; cur = l.slice(1); }
@@ -98,7 +100,7 @@ class VpsPerf extends EventEmitter {
       if (!linux) return;
       const why = err.trim().split('\n').pop() || 'the connection closed';
       const denied = /permission denied|host key verification/i.test(err); // retrying could get this PC banned
-      this.emit('perf', { error: `Can't reach the VPS: ${why}`, retry: !denied });
+      emit({ error: `Can't reach the VPS: ${why}`, retry: !denied });
       if (this.on_ && !denied) this.timer = setTimeout(() => this._open(), 10000);
     };
     p.on('error', (e) => { err = e.message; closed(); });

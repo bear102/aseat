@@ -55,7 +55,12 @@ function openVpsPage() {
   const b = modal('VPS performance');
   const top = el('div', 'vp-top'), info = el('span', 'sub grow', '');
   const again = btn('↻ Reconnect', () => begin(true));
-  top.append(info, again, btn('Settings', () => { b.closest('dialog').close(); openSettings(); }));
+  const pick = el('select'); // which server, when there are several
+  for (const c of settings.vpsList) pick.append(Object.assign(el('option', '', c.name), { value: c.id }));
+  if (settings.vpsList.length) pick.value = vpsCfg(sessions.find((s) => s.id === activeId)?.vpsId).id;
+  pick.hidden = settings.vpsList.length < 2;
+  pick.onchange = () => { main.hidden = true; info.textContent = ''; begin(); };
+  top.append(pick, info, again, btn('Settings', () => { b.closest('dialog').close(); openSettings(); }));
   const msg = note('');
   const main = el('div'); main.hidden = true;
   b.append(top, msg, main);
@@ -98,6 +103,7 @@ function openVpsPage() {
     if (rest.length) add('Everything else', `${rest.reduce((n, g) => n + g.count, 0)} processes`, rest.reduce((a, g) => ({ cpu: a.cpu + g.cpu, mem: a.mem + g.mem }), { cpu: 0, mem: 0 }));
   }
   function show(p) {
+    if (p.vpsId !== pick.value) return; // still from the one shown before
     if (p.error) { msg.hidden = false; msg.className = 'error'; msg.textContent = p.error + (p.retry ? ' Trying again every 10 seconds.' : ''); main.classList.toggle('stale', true); return; }
     msg.hidden = true; main.hidden = false; main.classList.remove('stale');
     hist.push(p); if (hist.length > VP_POINTS) hist.shift();
@@ -112,13 +118,13 @@ function openVpsPage() {
     rows(p);
   }
   function begin(check) {
-    const off = !settings.vpsHost;
+    const off = !settings.vpsList.length;
     again.hidden = off; msg.hidden = false; msg.className = 'note';
     msg.textContent = off ? 'No VPS is set up yet. Add one in Settings.' : 'Connecting…';
     if (off) return;
     hist = [];
-    if (check) api.vps.poll({ force: true }); // also refreshes the status in the sidebar
-    api.vps.perf(true);
+    if (check) api.vps.poll({ id: pick.value, force: true }); // also refreshes the status in the sidebar
+    api.vps.perf(true, pick.value);
   }
   vpShow = show;
   b.closest('dialog').addEventListener('close', () => {

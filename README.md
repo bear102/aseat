@@ -25,7 +25,7 @@ Run many Claude Code and Codex sessions side by side, on your PC and on a Linux 
 | 🖥️ **Many sessions, one window** | Single or grid view, plus boards to group sessions. Each one is the real CLI in a real terminal. |
 | 🔔 **See who needs you** | Every session shows if it's working, done, stuck on an error or waiting for you. Get notified, or jump to it with a shortcut. |
 | 🔄 **Sessions keep running** | Close the window and your agents carry on. Open it again and they're still there. |
-| ☁️ **VPS sessions** | Run agents on your server over plain ssh. They keep going while your PC sleeps. |
+| ☁️ **VPS sessions** | Run agents on one or more servers over plain ssh. They keep going while your PC sleeps. |
 | 🤝 **Agents that work together** | They can message and start each other, and get a note when two of them edit the same file. |
 | 🌿 **Git built in** | Changes, commits and GitHub in a side panel, and an optional worktree for each session. |
 | 📁 **Files and links** | Browse, drag and drop files, and click any path or link an agent prints. |
@@ -66,9 +66,11 @@ If something doesn't work, click **✚** at the bottom of the sidebar. It checks
 
 ## Using a VPS
 
-The VPS needs `tmux`, `git`, `node`, and Claude Code or Codex. In **Settings > VPS**, enter the ssh host (`user@ip`, or a name from your ssh config) and choose a key or password, then click **Test VPS connection**.
+The VPS needs `tmux`, `git`, `node`, and Claude Code or Codex. In **Settings > VPS**, open the VPS in the list (or click **+ Add a VPS**), enter the ssh host (`user@ip`, or a name from your ssh config), choose a key or password, then click **Test connection**.
 
-Local Claude sessions can then use the VPS through the `atvps` command. You can turn that off in Settings.
+You can add several. Each gets a name, and you pick one when you start a session. The first in the list is the default.
+
+Local agent sessions can then use your servers through the `atvps` command (`atvps --on NAME ...` for one that isn't the default). You can turn that off in Settings.
 
 To copy text from a VPS session, drag over it: it goes to your PC's clipboard.
 

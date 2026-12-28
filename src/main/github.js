@@ -34,8 +34,9 @@ class Github extends EventEmitter {
     this.repos = null;     // Set of "owner/repo" (lower case) the user shared with the app
     this.reposAt = 0;
     this.installs = 0;
-    this.vpsState = '';    // '' | 'ok' | error text
-    vps?.on('state', (s) => { if (s === 'ok') this.syncVps(); });
+    this.vpsState = '';    // '' | 'ok' | error text (of any server)
+    this._vpsHas = new Map(); // server id -> what we last put there
+    vps?.on('state', (v) => { if (v.state === 'ok') this.syncVps(); });
   }
 
   get saved() { return this.store.data.github || null; }
@@ -125,7 +126,7 @@ class Github extends EventEmitter {
   async disconnect() {
     this.cancel();
     const t = this._read();
-    if (this.store.data.settings.githubVps) this.store.data.githubVpsClean = true;
+    if (this.store.data.settings.githubVps) this._toClean(...this.vps.all().map((v) => v.id));
     delete this.store.data.github;
     this.store.flush();
     this.repos = null; this.installs = 0; this.error = '';
@@ -133,7 +134,7 @@ class Github extends EventEmitter {
     this._changed();
     const revoked = t ? await this._revoke([t.access, t.refresh]) : true;
     await this.syncVps();
-    return { ok: true, revoked, vpsPending: !!this.store.data.githubVpsClean };
+    return { ok: true, revoked, vpsPending: Object.keys(this.store.data.githubVpsClean || {}).length > 0 };
   }
   // GitHub's public "revoke these credentials" endpoint: the app has no secret to use the owner-only one.
   async _revoke(list) {
@@ -269,7 +270,17 @@ class Github extends EventEmitter {
     } catch (e) { this.error = `Couldn't set up git: ${e.message}`; }
   }
 
-  // Bring ~/.aseat/github on the VPS in line with the settings. One sync at a time, the latest wins.
+  // Servers that may hold a login we have to remove one day: { id: true }.
+  _toClean(...ids) { const c = (this.store.data.githubVpsClean ||= {}); for (const id of ids) c[id] = true; }
+  // A server is about to be removed from Settings: take the login off it. If it can't be reached, that
+  // login lapses by itself within 8 hours.
+  async leaveVps(v) {
+    if (this.store.data.githubVpsClean?.[v.id] && v.state === 'ok') await v.run('rm -rf "$HOME/.aseat/github"');
+    delete this.store.data.githubVpsClean?.[v.id];
+    this._vpsHas.delete(v.id);
+  }
+
+  // Bring ~/.aseat/github on every VPS in line with the settings. One sync at a time, the latest wins.
   syncVps() {
     this._syncAgain = true;
     this._syncing ||= (async () => {
@@ -280,19 +291,32 @@ class Github extends EventEmitter {
   async _syncVps() {
     if (!this.vps) return;
     const on = this.connected() && this.store.data.settings.githubVps;
-    if (!on && !this.store.data.githubVpsClean) { this.vpsState = ''; return; }
-    if (this.vps.state !== 'ok') return; // runs again when the VPS answers
+    const up = this.vps.all().filter((v) => v.state === 'ok'); // runs again when another one answers
     if (!on) {
-      const r = await this.vps.run('rm -rf "$HOME/.aseat/github"');
-      if (r.code === 0) { delete this.store.data.githubVpsClean; this.store.save(); this._vpsHas = null; this.vpsState = ''; }
+      this.vpsState = '';
+      await Promise.all(up.filter((v) => this.store.data.githubVpsClean?.[v.id]).map(async (v) => {
+        const r = await v.run('rm -rf "$HOME/.aseat/github"');
+        if (r.code === 0) { delete this.store.data.githubVpsClean[v.id]; this.store.save(); this._vpsHas.delete(v.id); }
+      }));
       return;
     }
+    if (!up.length) return;
     const t = await this.token();
     if (!t) return;
+    const errors = await Promise.all(up.map(async (v) => {
+      const err = await this._putLogin(v, t);
+      return err && (this.vps.many() ? `${v.name}: ${err}` : err);
+    }));
+    const was = this.vpsState;
+    this.vpsState = errors.filter(Boolean).join('; ') || 'ok';
+    if (this.vpsState !== was) this._changed();
+  }
+  // Returns an error text, or '' when the server has the current login.
+  async _putLogin(vps, t) {
     const repos = [...(this.repos || [])].sort().join('\n');
-    const has = `${this.vps.host()}|${t.access}|${repos}`;
-    if (this._vpsHas === has) return;
-    this.store.data.githubVpsClean = true; // from here on there may be something to remove
+    const has = `${vps.host()}|${t.access}|${repos}`;
+    if (this._vpsHas.get(vps.id) === has) return '';
+    this._toClean(vps.id); // from here on there may be something to remove
     this.store.save();
     // Everything goes over stdin, so the token never shows up in a process list.
     const file = (name, text, mode = 600) => `cat > "$d/${name}.tmp" <<'ASEAT_EOF'\n${text.replace(/\r\n/g, '\n').replace(/\n$/, '')}\nASEAT_EOF\nchmod ${mode} "$d/${name}.tmp" && mv "$d/${name}.tmp" "$d/${name}"\n`;
@@ -301,10 +325,10 @@ class Github extends EventEmitter {
       file('git-credential', bin('git-credential'), 700) + file('bin/gh', bin('gh'), 700) + file('repos', repos) +
       file('token', `${Math.floor((t.expiresAt || Date.now() + 365 * 864e5) / 1000)}\n${t.access}`) +
       file('gitconfig', gitconfig(this.web, '!"$HOME/.aseat/github/git-credential"'));
-    const r = await this.vps.run('sh -s', { input: script });
-    const was = this.vpsState;
-    if (r.code === 0) { this._vpsHas = has; this.vpsState = 'ok'; } else { this._vpsHas = null; this.vpsState = r.stderr.trim() || 'ssh failed'; }
-    if (this.vpsState !== was) this._changed();
+    const r = await vps.run('sh -s', { input: script });
+    if (r.code === 0) { this._vpsHas.set(vps.id, has); return ''; }
+    this._vpsHas.delete(vps.id);
+    return r.stderr.trim() || 'ssh failed';
   }
 }
 

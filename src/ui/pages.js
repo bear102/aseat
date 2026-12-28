@@ -22,18 +22,6 @@ function busy(button, fn) {
 // ---------- Settings ----------
 function openSettings() {
   const b = modal('Settings', false);
-  const host = input(settings.vpsHost, { placeholder: 'vps  or  root@1.2.3.4' });
-  const key = input(settings.vpsKey, { placeholder: 'C:\\Users\\you\\.ssh\\vps_ed25519 (optional)' });
-  const base = input(settings.vpsBaseDir, { placeholder: '/root/projects' });
-  // Sign-in: key file, or a password (saved encrypted; never shown again, only replaced).
-  const auth = el('select');
-  for (const [v, t] of [['key', 'SSH key'], ['password', 'Password']]) {
-    const o = el('option', '', t); o.value = v; o.selected = (settings.vpsAuth || 'key') === v; auth.append(o);
-  }
-  const pw = input('', { type: 'password', placeholder: settings.vpsPasswordEnc ? '•••••• saved (type to change)' : 'VPS password' });
-  const keyField = field('SSH key file', key), pwField = field('Password', pw);
-  const syncAuth = () => { keyField.hidden = auth.value === 'password'; pwField.hidden = auth.value !== 'password'; };
-  auth.addEventListener('change', syncAuth); syncAuth();
   const font = input(settings.fontSize, { type: 'number', min: 9, max: 28 });
   const alerts = el('select');
   for (const [v, t] of [['all', 'When a session needs you or finishes'], ['needs', 'Only when a session needs you'], ['off', 'Never (no notifications or sounds)']]) {
@@ -61,35 +49,114 @@ function openSettings() {
   const shl = el('label', 'inline'); shl.append(share, ' Extra Claude profiles also load ~/.claude/CLAUDE.md (adds an import line to the profile\'s CLAUDE.md)');
   const access = input('', { type: 'checkbox', checked: settings.vpsAccess !== false });
   const al = el('label', 'inline'); al.append(access, ' Let local Claude sessions use the VPS directly (atvps)');
-  const out = note('');
-  const test = el('button', '', 'Test VPS connection');
-  test.onclick = busy(test, async () => {
-    await save();
-    const r = await api.vps.check();
-    out.textContent = r.ok ? `OK: ${Object.entries(r.info).map(([k, v]) => `${k}=${v}`).join('  ')}` : `Failed: ${r.error || r.state}`;
-    out.className = r.ok ? 'note ok' : 'note error';
-  });
   async function save() {
-    settings = await api.settings.update({ vpsHost: host.value.trim(), vpsKey: key.value.trim(), vpsAuth: auth.value, ...(pw.value ? { vpsPassword: pw.value } : {}), vpsBaseDir: base.value.trim() || '/root/projects',
-      fontSize: Math.min(28, Math.max(9, +font.value || 14)), alerts: alerts.value, notify: notify.checked, chime: chime.checked, flash: flash.checked, vpsAccess: access.checked, confirmClose: confirmClose.checked, autoName: autoName.checked, shareClaudeMd: share.checked, keepRunning: keep.checked, keepAwake: awake.checked });
+    settings = await api.settings.update({ fontSize: Math.min(28, Math.max(9, +font.value || 14)), alerts: alerts.value, notify: notify.checked, chime: chime.checked, flash: flash.checked, vpsAccess: access.checked, confirmClose: confirmClose.checked, autoName: autoName.checked, shareClaudeMd: share.checked, keepRunning: keep.checked, keepAwake: awake.checked });
     for (const t of terms.values()) t.term.options.fontSize = settings.fontSize;
     for (const id of visibleIds()) fitTerm(id);
   }
-  // Auto-save: toggles/selects on change, text fields shortly after typing stops (password on leaving the field).
+  // Auto-save: toggles/selects on change, text fields shortly after typing stops. (The VPS list saves itself.)
   let tSave;
   const saved = note(''); saved.style.marginTop = '10px';
   const autoSave = async () => {
     clearTimeout(tSave); tSave = null; await save();
-    if (pw.value) { pw.value = ''; pw.placeholder = '•••••• saved (type to change)'; }
     saved.textContent = 'Saved'; saved.className = 'note ok'; setTimeout(() => (saved.textContent = ''), 1500);
   };
   b.addEventListener('change', autoSave);
   b.closest('dialog').addEventListener('close', () => { if (tSave) { clearTimeout(tSave); save(); } });
-  b.addEventListener('input', (e) => { if (e.target !== pw && e.target.type !== 'checkbox') { clearTimeout(tSave); tSave = setTimeout(autoSave, 600); } });
+  b.addEventListener('input', (e) => { if (e.target.type !== 'checkbox') { clearTimeout(tSave); tSave = setTimeout(autoSave, 600); } });
   b.append(...githubSettings());
-  b.append(el('h4', '', 'VPS'), field('SSH host', host), field('Sign in with', auth), keyField, pwField, field('Projects folder on VPS', base), al, test, out,
+  b.append(el('h4', '', 'VPS'), vpsSettings(b.closest('dialog')), al,
     el('h4', '', 'Notifications'), field('Alert me', alerts), nl, fl, chRow,
     el('h4', '', 'Terminal'), field('Font size', font), kl, awl, cl, anl, shl, saved);
+}
+
+// The VPS part of Settings: a row per server that opens into its fields. A field is saved when you leave it.
+function vpsSettings(dialog) {
+  const box = el('div'), rows = el('div'), msg = note('', 'note error');
+  // The dialog's own auto-save is for the other settings.
+  for (const ev of ['change', 'input']) box.addEventListener(ev, (e) => e.stopPropagation());
+  const act = async (p) => { const r = await p; settings = r.settings; msg.textContent = r.ok ? '' : r.error; renderList(); return r; };
+  const cards = new Map(); // server id -> what draws its row
+
+  function card(id) {
+    const c = el('div', 'vps-card'), head = el('div', 'row-item'), form = el('div', 'vps-form');
+    let dirty = false, queue = Promise.resolve();
+    const cfg = () => settings.vpsList.find((x) => x.id === id);
+    const v = cfg() || { name: '', host: '', key: '', auth: 'key', baseDir: '/root/projects' };
+    const name = input(v.name, { placeholder: 'e.g. build server (empty: its address)' });
+    const host = input(v.host, { placeholder: 'root@1.2.3.4, or a name from your ssh config' });
+    const key = input(v.key, { placeholder: 'C:\\Users\\you\\.ssh\\vps_ed25519 (optional)' });
+    const base = input(v.baseDir, { placeholder: '/root/projects' });
+    // Sign-in: key file, or a password (saved encrypted; never shown again, only replaced).
+    const auth = el('select');
+    for (const [k, t] of [['key', 'SSH key'], ['password', 'Password']]) auth.append(Object.assign(el('option', '', t), { value: k }));
+    auth.value = v.auth;
+    const saved = '•••••• saved (type to change)';
+    const pw = input('', { type: 'password', placeholder: v.passwordEnc ? saved : 'VPS password' });
+    const keyField = field('SSH key file', key), pwField = field('Password', pw), out = note('');
+    const syncAuth = () => { keyField.hidden = auth.value === 'password'; pwField.hidden = auth.value !== 'password'; };
+    syncAuth();
+
+    // One save at a time, so a new server isn't added twice.
+    const save = () => (queue = queue.catch(() => {}).then(async () => {
+      if (!dirty) return true;
+      dirty = false;
+      const password = pw.value;
+      const r = await act(api.vps.save({ id, name: name.value, host: host.value, key: key.value, auth: auth.value, password, baseDir: base.value }));
+      if (!r.ok) { dirty = true; return false; }
+      if (!id) { id = r.id; cards.set(id, drawHead); add.disabled = false; }
+      if (password && pw.value === password) { pw.value = ''; pw.placeholder = saved; }
+      if (document.activeElement !== name) name.value = cfg().name;
+      for (const d of cards.values()) d();
+      return true;
+    }));
+    form.addEventListener('input', () => { dirty = true; });
+    form.addEventListener('change', () => { dirty = true; syncAuth(); if (host.value.trim()) save(); });
+    dialog.addEventListener('close', () => { if (dirty && host.value.trim()) save(); });
+
+    const test = el('button', '', 'Test connection');
+    test.onclick = busy(test, async () => {
+      if (!id) dirty = true;
+      if (!await save()) return;
+      out.textContent = 'Connecting…'; out.className = 'note';
+      const r = await api.vps.check(id);
+      out.textContent = r.ok ? `OK: ${Object.entries(r.info).map(([k, x]) => `${k}=${x}`).join('  ')}` : `Failed: ${r.error || r.state}`;
+      out.className = r.ok ? 'note ok' : 'note error';
+    });
+    const remove = el('button', '', 'Remove');
+    remove.onclick = busy(remove, async () => {
+      await queue.catch(() => {});
+      dirty = false; // nothing left to save
+      if (!id) { c.remove(); add.disabled = false; msg.textContent = ''; return; }
+      if (!confirm(`Remove "${cfg().name}" from ASEAT? Nothing on the server is deleted.`)) return;
+      if ((await act(api.vps.remove(id))).ok) { cards.delete(id); c.remove(); for (const d of cards.values()) d(); }
+    });
+    const btns = el('div', 'row'); btns.append(test, remove);
+    form.append(field('Name', name), field('SSH host', host), field('Sign in with', auth), keyField, pwField, field('Projects folder on it', base), btns, out);
+
+    function drawHead() {
+      const x = cfg(), st = vpsStates.find((y) => y.id === id), info = el('div', 'grow');
+      const dot = el('span', `dot ${st?.state || ''}`); dot.title = st ? `${VPS_STATE[st.state] || st.state}${st.error ? `: ${st.error}` : ''}` : '';
+      info.append(el('b', '', x?.name || 'New VPS'), el('div', 'sub', x?.host || ''));
+      const first = settings.vpsList[0]?.id === id, many = settings.vpsList.length > 1;
+      const def = many && x ? btn(first ? '★ default' : 'make default', async () => { await act(api.vps.makeDefault(id)); for (const d of cards.values()) d(); }, 'Used when nobody says which VPS') : '';
+      head.replaceChildren(dot, info, def, btn(form.hidden ? 'Edit' : 'Close', () => { form.hidden = !form.hidden; drawHead(); }));
+    }
+    form.hidden = !!id;
+    if (id) cards.set(id, drawHead);
+    drawHead();
+    c.append(head, form);
+    rows.append(c);
+    if (!id) host.focus();
+  }
+
+  const add = btn('+ Add a VPS', () => { add.disabled = true; card(null); }); // one new one at a time
+  for (const c of settings.vpsList) card(c.id);
+  const redraw = () => { for (const d of cards.values()) d(); };
+  document.addEventListener('vpsstate', redraw);
+  dialog.addEventListener('close', () => document.removeEventListener('vpsstate', redraw));
+  box.append(rows, msg, add);
+  return box;
 }
 
 // ---------- Profiles ----------
@@ -227,11 +294,13 @@ async function openHealth() {
     row.append(el('span', i.ok ? 'ok' : 'error', i.ok ? '✔' : '✘'), el('b', '', i.name), el('span', 'sub grow', i.detail));
     b.append(row);
   }
-  const vr = el('div', 'row-item'); vr.append(el('span', '', '…'), el('b', '', 'VPS'), el('span', 'sub grow', 'checking'));
-  b.append(vr);
-  const r = await api.vps.check();
-  vr.children[0].textContent = r.ok ? '✔' : '✘'; vr.children[0].className = r.ok ? 'ok' : 'error';
-  vr.children[2].textContent = r.ok ? Object.entries(r.info).map(([k, v]) => `${k}=${v}`).join('  ') : (r.error || r.state);
+  await Promise.all(settings.vpsList.map(async (c) => {
+    const vr = el('div', 'row-item'); vr.append(el('span', '', '…'), el('b', '', vpsName({ vpsId: c.id })), el('span', 'sub grow', 'checking'));
+    b.append(vr);
+    const r = await api.vps.check(c.id);
+    vr.children[0].textContent = r.ok ? '✔' : '✘'; vr.children[0].className = r.ok ? 'ok' : 'error';
+    vr.children[2].textContent = r.ok ? Object.entries(r.info).map(([k, v]) => `${k}=${v}`).join('  ') : (r.error || r.state);
+  }));
 }
 
 document.getElementById('btn-settings').onclick = openSettings;

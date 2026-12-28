@@ -62,6 +62,7 @@
       <label class="shell-only">Terminal <select name="shell"><option value="powershell">PowerShell</option><option value="cmd">cmd</option><option value="vps">VPS shell (bash)</option></select></label>
       <label class="agent-only">Agent <select name="agent"><option value="claude">Claude Code</option><option value="codex">Codex</option></select></label>
       <label class="agent-only">Where <select name="host"><option value="local">This PC</option><option value="vps">VPS</option></select></label>
+      <label class="vps-only" id="vps-which" style="display:none">Which VPS <select name="vpsId"></select></label>
       <div class="vps-only agent-only" style="display:none">
         <label class="inline"><input type="checkbox" name="offload"> Copy a local repo to the VPS first</label>
         <label>Local repo to copy <span class="row"><input name="offloadFrom" list="local-repos" placeholder="local repo folder"><button type="button" id="btn-browse2">Browse</button></span></label>

@@ -5,7 +5,7 @@ const path = require('path');
 const { Store } = require('./main/store');
 const { Hooks } = require('./main/hooks');
 const { Profiles } = require('./main/profiles');
-const { Vps } = require('./main/vps');
+const { VpsPool } = require('./main/vps');
 const { SessionManager } = require('./main/sessions');
 const { CodexUsage } = require('./main/codex-usage');
 const { Extensions } = require('./main/extensions');
@@ -39,12 +39,14 @@ const ICON = path.join(__dirname, '..', 'assets', process.platform === 'win32' ?
 const store = new Store(dataDir);
 const hooks = new Hooks(dataDir);
 const profiles = new Profiles(store);
-const vps = new Vps(store, hooks);
+const vps = new VpsPool(store, hooks); // the user's servers
 const github = new Github({ store, vps, crypt: safeStorage, dir: dataDir });
 vps.github = github;
 const ptyHost = new PtyClient();
 const sessions = new SessionManager({ store, hooks, profiles, vps, host: ptyHost, github });
+hooks.ownerOf = (sid) => { const r = sessions.get(sid); return r ? (r.host === 'vps' ? r.vpsId : 'local') : null; };
 const flow = new Flow(dataDir, sessions); // who messages whom, for the Flow board
+flow.vpsLabel = (r) => vps.label(r);
 const codexUsage = new CodexUsage(sessions, profiles);
 const namer = new Namer({ store, sessions, hooks, vps, profiles, codexUsage, dir: dataDir }); // names sessions after their work
 const ext = new Extensions(profiles);
@@ -115,26 +117,27 @@ let peersTimer = null;
 function writePeers(now) { // now: also update the VPS copy at once, and resolve when it's there
   peersTimer = null;
   const list = sessions.list().map((s) => ({
-    id: s.id, name: s.name, aliases: s.aliases || [], agent: s.agent, host: s.host, status: s.status, detail: s.detail || '',
+    id: s.id, name: s.name, aliases: s.aliases || [], agent: s.agent, host: s.host, vps: vps.label(s), status: s.status, detail: s.detail || '',
     cwd: s.cwd, branch: s.branch || null, changes: s.changes ?? null, task: s.task || null,
     spawnedBy: s.spawnedBy || null, spawnedByName: s.spawnedByName || null,
     conflicts: s.conflicts || [], lastActivity: s.lastActivity, repo: s.repoUrl || null,
   }));
   const json = JSON.stringify({ at: Date.now(), sessions: list, team: teamDigest() }, null, 1);
   try { fs.writeFileSync(peersFile + '.tmp', json); fs.renameSync(peersFile + '.tmp', peersFile); } catch {}
-  // VPS copy for atctl there, at most every 3 s.
-  if (now === true && list.some((s) => s.host === 'vps')) { writePeers.vpsAt = Date.now(); return vps.pushPeers(json).catch(() => {}); }
-  if (list.some((s) => s.host === 'vps') && Date.now() - (writePeers.vpsAt || 0) > 3000) {
-    writePeers.vpsAt = Date.now();
-    vps.pushPeers(json).catch(() => {});
-  } else if (list.some((s) => s.host === 'vps') && !writePeers.vpsTimer) {
+  // A copy on each VPS with sessions, for atctl there, at most every 3 s.
+  const servers = [...new Set(sessions.records().filter((s) => s.host === 'vps').map((s) => vps.of(s)))];
+  const push = () => { writePeers.vpsAt = Date.now(); return Promise.all(servers.map((v) => v.pushPeers(json).catch(() => {}))); };
+  if (!servers.length) return;
+  if (now === true) return push();
+  if (Date.now() - (writePeers.vpsAt || 0) > 3000) push();
+  else if (!writePeers.vpsTimer) {
     writePeers.vpsTimer = setTimeout(() => { writePeers.vpsTimer = null; writePeers(); }, 3000);
   }
 }
 sessions.on('changed', () => { if (!peersTimer) peersTimer = setTimeout(writePeers, 1000); });
 
 // atctl send: type a message into another session (marked with the sender's name).
-hooks.on('vps-ctl-send', (fromId, p) => ctlSend(fromId, p, (r) => vps.reply(p.nonce, r).catch(() => {})));
+hooks.on('vps-ctl-send', (fromId, p, vid) => ctlSend(fromId, p, (r) => vps.get(vid).reply(p.nonce, r).catch(() => {})));
 hooks.on('ctl-send', (fromId, p, reply) => ctlSend(fromId, p, reply));
 // atctl spawn / close (src/main/spawn.js).
 const spawner = new Spawner({ store, sessions, vps, profiles, codexUsage, publish: async () => { refreshGit().catch(() => {}); await writePeers(true); } });
@@ -145,7 +148,7 @@ for (const [ev, fn] of [['ctl-spawn', async (id, p) => logged('spawn', await spa
   ['ctl-run', (id, p) => shells.run(id, p)], ['ctl-output', (id, p) => shells.output(id, p)]]) {
   const safe = (id, p) => fn(id, p).catch((e) => ({ ok: false, error: e.message || String(e) }));
   hooks.on(ev, (fromId, p, reply) => safe(fromId, p).then(reply));
-  hooks.on(`vps-${ev}`, (fromId, p) => safe(sessions.get(fromId)?.host === 'vps' ? fromId : null, p).then((r) => vps.reply(p.nonce, r)).catch(() => {}));
+  hooks.on(`vps-${ev}`, (fromId, p, vid) => safe(sessions.get(fromId)?.host === 'vps' ? fromId : null, p).then((r) => vps.get(vid).reply(p.nonce, r)).catch(() => {}));
 }
 // atctl name: an agent names its own session, or switches its automatic name off / on.
 function ctlName(fromId, { name, auto }, reply) {
@@ -157,10 +160,10 @@ function ctlName(fromId, { name, auto }, reply) {
   reply({ ok: true, name: rec.name, auto: sessions.autoNamed(rec) });
 }
 hooks.on('ctl-name', (fromId, p, reply) => ctlName(fromId, p, reply));
-hooks.on('vps-ctl-name', (fromId, p) => ctlName(fromId, p, (r) => vps.reply(p.nonce, r).catch(() => {})));
+hooks.on('vps-ctl-name', (fromId, p, vid) => ctlName(fromId, p, (r) => vps.get(vid).reply(p.nonce, r).catch(() => {})));
 hooks.on('ctl-note', (fromId, p, reply) => teamNote(fromId, p, reply));
 hooks.on('ctl-reply', (fromId, p, reply) => ctlReply(fromId, p, reply));
-hooks.on('vps-ctl-reply', (fromId, p) => ctlReply(fromId, p, (r) => vps.reply(p.nonce, r).catch(() => {})));
+hooks.on('vps-ctl-reply', (fromId, p, vid) => ctlReply(fromId, p, (r) => vps.get(vid).reply(p.nonce, r).catch(() => {})));
 
 // atctl reply: another session's latest answer, from its conversation log (on the PC or the VPS).
 async function ctlReply(fromId, { to }, reply) {
@@ -173,7 +176,7 @@ async function ctlReply(fromId, { to }, reply) {
   let text = null;
   try {
     if (target.host === 'vps') {
-      const r = await vps.run(`tail -c ${replies.TAIL} ${shq(file)}`, { timeout: 20000 });
+      const r = await vps.of(target).run(`tail -c ${replies.TAIL} ${shq(file)}`, { timeout: 20000 });
       if (r.code !== 0) return reply({ ok: false, error: `couldn't read its log on the VPS: ${r.stderr.trim() || 'ssh failed'}` });
       const cut = Buffer.byteLength(r.stdout) >= replies.TAIL; // got only the end: its first line is partial
       text = replies.lastReply(cut ? r.stdout.slice(r.stdout.indexOf('\n') + 1) : r.stdout, target.agent);
@@ -182,7 +185,7 @@ async function ctlReply(fromId, { to }, reply) {
   flow.message('reply', target.id, fromId, text);
   reply({ ok: true, to: target.name, status, text });
 }
-hooks.on('vps-ctl-note', (fromId, p) => teamNote(fromId, p, (r) => vps.reply(p.nonce, r).catch(() => {})));
+hooks.on('vps-ctl-note', (fromId, p, vid) => teamNote(fromId, p, (r) => vps.get(vid).reply(p.nonce, r).catch(() => {})));
 // Messages from agents are typed into a terminal: no Enter, Esc or other control keys in them.
 const oneLine = (text) => String(text).replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ');
 function ctlSend(fromId, { to, text }, reply) {
@@ -218,16 +221,19 @@ hooks.on('ctl-github', async (p, reply) => {
     reply(c ? { ok: true, ...c } : { ok: false });
   } catch { reply({ ok: false }); }
 });
-vps.on('state', (s, err) => send('vps:state', s, err));
-const vpsPerf = new VpsPerf(vps); // runs only while its page is open
+const sendVps = () => send('vps:state', vps.states());
+vps.on('state', sendVps);
+const vpsPerf = new VpsPerf(); // runs only while its page is open
 vpsPerf.on('perf', (p) => send('vps:perf', p));
-// Check the VPS and, the first time it answers, reattach its sessions (it may have been down at launch).
-let vpsRestored = false;
-async function pollVps(opts) {
-  await vps.poll(opts);
-  if (vps.state !== 'ok' || vpsRestored) return;
-  vpsRestored = true;
-  if (store.data.sessions.some((s) => s.host === 'vps')) { vps.startTail(); sessions.restoreVps(); }
+// Check every VPS (or the one with this id) and, the first time it answers, reattach its sessions (it may
+// have been down at launch).
+async function pollVps({ id, ...opts } = {}) {
+  await Promise.all(vps.all().filter((v) => !id || v.id === id).map(async (v) => {
+    await v.poll(opts);
+    if (v.state !== 'ok' || v.restored) return;
+    v.restored = true;
+    if (sessions.records().some((s) => s.host === 'vps' && vps.of(s) === v)) { v.startTail(); sessions.restoreVps(v); }
+  }));
 }
 
 // ---------- team sync (src/main/team.js, hub/hub.js) ----------
@@ -395,8 +401,9 @@ async function refreshGit() {
         changes = s.stdout.split('\n').filter(Boolean).length;
       }
     } else {
-      if (vps.state !== 'ok') continue;
-      const r = await vps.run(`cd ${shq(rec.cwd)} 2>/dev/null && git rev-parse --abbrev-ref HEAD --show-toplevel 2>/dev/null && git status --porcelain | wc -l; git config --get remote.origin.url`, { timeout: 8000 });
+      const v = vps.of(rec);
+      if (v.state !== 'ok') continue;
+      const r = await v.run(`cd ${shq(rec.cwd)} 2>/dev/null && git rev-parse --abbrev-ref HEAD --show-toplevel 2>/dev/null && git status --porcelain | wc -l; git config --get remote.origin.url`, { timeout: 8000 });
       const l = r.stdout.trim().split('\n');
       if (r.code === 0 && l.length >= 3) { branch = l[0]; repo = l[1]; changes = +l[2] || 0; url = l[3] || null; }
     }
@@ -412,7 +419,7 @@ async function refreshGit() {
 // ---------- IPC ----------
 const h = (ch, fn) => ipcMain.handle(ch, (_e, ...a) => fn(...a));
 
-h('app:init', () => (vpsPerf.stop(), { sessions: sessions.list(), settings: store.data.settings, profiles: profiles.list(), vpsState: vps.state, vpsError: vps.error, home: require('os').homedir() }));
+h('app:init', () => (vpsPerf.stop(), { sessions: sessions.list(), settings: store.data.settings, profiles: profiles.list(), vps: vps.states(), home: require('os').homedir() }));
 
 h('session:create', async (opts) => {
   if (opts.host === 'local') {
@@ -428,16 +435,21 @@ h('session:create', async (opts) => {
     if (r.code !== 0) return { ok: false, error: r.stderr };
     opts.cwd = dir;
   }
-  if (opts.host === 'vps' && vps.state !== 'ok') {
-    const c = await vps.check();
-    if (!c.ok) return { ok: false, error: `VPS not reachable: ${c.error || c.state}` };
-    vps.startTail();
+  const server = opts.host === 'vps' ? (opts.vpsId ? vps.get(opts.vpsId) : vps.main()) : null;
+  if (opts.host === 'vps') {
+    if (!server?.enabled()) return { ok: false, error: 'No VPS is set up. Add one in Settings.' };
+    opts.vpsId = server.id;
+    if (server.state !== 'ok') {
+      const c = await server.check();
+      if (!c.ok) return { ok: false, error: `VPS not reachable: ${c.error || c.state}` };
+    }
+    server.startTail();
   }
-  if (opts.host === 'vps' && opts.offloadFrom) {
-    const s = await vps.syncRepo(opts.offloadFrom, opts.cwd);
+  if (server && opts.offloadFrom) {
+    const s = await server.syncRepo(opts.offloadFrom, opts.cwd);
     if (!s.ok) return { ok: false, error: `sync failed: ${s.error}` };
   }
-  if (opts.host === 'vps') await vps.run(`mkdir -p '${opts.cwd.replace(/'/g, `'\\''`)}'`);
+  if (server) await server.run(`mkdir -p '${opts.cwd.replace(/'/g, `'\\''`)}'`);
   const rec = sessions.create(opts);
   refreshGit(); // learn the repo before the agent's SessionStart hook asks for team context
   return { ok: true, id: rec.id };
@@ -465,16 +477,9 @@ ipcMain.on('session:submit', (_e, id, text, enter = true) => { if (enter) flow.m
 ipcMain.on('session:resize', (_e, id, c, r) => sessions.resize(id, c, r));
 
 h('settings:update', (patch) => {
-  // The VPS password is kept encrypted (Windows DPAPI via safeStorage), never in plain text.
-  if ('vpsPassword' in patch) {
-    const pw = patch.vpsPassword; delete patch.vpsPassword;
-    if (pw) patch.vpsPasswordEnc = safeStorage.encryptString(pw).toString('base64');
-  }
+  delete patch.vpsList; // changed through vps:save and friends
   if (patch.flash === false) win?.flashFrame(false);
-  const vpsCfg = () => JSON.stringify(['vpsHost', 'vpsKey', 'vpsAuth', 'vpsPasswordEnc'].map((k) => store.data.settings[k] || ''));
-  const before = vpsCfg();
   Object.assign(store.data.settings, patch); store.save(); updateAwake();
-  if (vpsCfg() !== before) pollVps({ force: true });
   if ('githubVps' in patch) github.syncVps();
   return store.data.settings;
 });
@@ -565,10 +570,28 @@ h('git:diff', (id, file, opts) => git.diff(recOf(id), file, opts));
 h('git:log', (id) => git.log(recOf(id)));
 h('git:branches', (id) => git.branches(recOf(id)));
 h('git:action', async (id, action, arg) => { const r = await git.action(recOf(id), action, arg); refreshGit(); return r; });
-h('vps:check', async () => { const r = await vps.check(); if (r.ok) vps.startTail(); return r; });
+// Servers in Settings. Each answer has the settings as they are now.
+const vpsAnswer = (r) => { sendVps(); return { ...r, settings: store.data.settings }; };
+h('vps:save', ({ password, ...cfg }) => {
+  // The password is kept encrypted (Windows DPAPI via safeStorage), never in plain text.
+  const r = vps.save({ ...cfg, passwordEnc: password ? safeStorage.encryptString(password).toString('base64') : undefined });
+  if (r.ok && r.changed) pollVps({ id: r.id, force: true });
+  return vpsAnswer(r);
+});
+h('vps:default', (id) => { vps.makeDefault(id); return vpsAnswer({ ok: true }); });
+h('vps:remove', async (id) => {
+  const on = sessions.records().filter((s) => s.host === 'vps' && s.vpsId === id);
+  if (on.length) return vpsAnswer({ ok: false, error: `Remove its sessions first: ${on.map((s) => s.name).join(', ')}` });
+  if (vpsPerf.vps?.id === id) vpsPerf.stop();
+  await github.leaveVps(vps.get(id));
+  vps.remove(id);
+  return vpsAnswer({ ok: true });
+});
+const server = (id) => (id ? vps.get(id) : vps.main());
+h('vps:check', async (id) => { const v = server(id); if (!v) return { ok: false, state: 'off', error: 'No VPS is set up' }; const r = await v.check(); if (r.ok) v.startTail(); return r; });
 h('vps:poll', (opts) => pollVps(opts));
-h('vps:projects', () => vps.listProjects());
-h('vps:perf', (on) => { if (on) vpsPerf.start(); else vpsPerf.stop(); });
+h('vps:projects', (id) => server(id)?.listProjects() || []);
+h('vps:perf', (on, id) => { if (on) vpsPerf.start(server(id)); else vpsPerf.stop(); });
 h('git:inspect', (dir) => git.inspectLocal(dir));
 h('team:join', (code) => {
   const c = decodeInvite(code);
@@ -576,25 +599,29 @@ h('team:join', (code) => {
   store.data.settings.teamCode = String(code).trim(); store.save(); team.restart();
   return { ok: true, user: c.user, url: c.url };
 });
-// Host a team on this user's VPS: same steps as `atvps hub install` + `atvps hub invite NAME`.
+// Host a team on one of this user's servers (settings.teamVps): same steps as `atvps hub install` + `atvps hub invite NAME`.
 const HUB_DIR = path.join(__dirname, '..', 'hub');
 const validName = (n) => /^[a-z0-9_-]{1,24}$/i.test(n || '');
 async function hubInvite(name) {
   if (!validName(name)) return { ok: false, error: 'Name: letters, digits, - or _ (max 24).' };
-  const r = await vps.run(`node ~/.aseat-hub/hub.js invite ${shq(name)}`);
+  const v = vps.get(store.data.settings.teamVps || 'vps'); // 'vps': teams from before there could be several
+  const r = await v.run(`node ~/.aseat-hub/hub.js invite ${shq(name)}`);
   const code = r.stdout.trim().split('\n').pop();
   return r.code === 0 && code.startsWith('at-team:') ? { ok: true, code } : { ok: false, error: (r.stderr || r.stdout).trim() || 'invite failed (is the hub installed?)' };
 }
-h('team:host', async (name, port) => {
+h('team:host', async (name, port, vpsId) => {
   if (!validName(name)) return { ok: false, error: 'Your name: letters, digits, - or _ (max 24).' };
-  const c = await vps.check();
+  const v = server(vpsId);
+  if (!v) return { ok: false, error: 'No VPS is set up. Add one in Settings.' };
+  const c = await v.check();
   if (!c.ok) return { ok: false, error: `VPS not reachable: ${c.error || c.state}` };
-  const up = await vps.run('mkdir -p ~/.aseat-hub && chmod 700 ~/.aseat-hub && cat > ~/.aseat-hub/hub.js',
+  const up = await v.run('mkdir -p ~/.aseat-hub && chmod 700 ~/.aseat-hub && cat > ~/.aseat-hub/hub.js',
     { input: fs.readFileSync(path.join(HUB_DIR, 'hub.js'), 'utf8') });
   if (up.code !== 0) return { ok: false, error: up.stderr.trim() || 'upload failed' };
-  const inst = await vps.run(`bash -s ${shq(String(port || 7433))}`,
+  const inst = await v.run(`bash -s ${shq(String(port || 7433))}`,
     { input: fs.readFileSync(path.join(HUB_DIR, 'install.sh'), 'utf8').replace(/\r/g, ''), timeout: 60000 });
   if (inst.code !== 0) return { ok: false, error: (inst.stderr || inst.stdout).trim() };
+  store.data.settings.teamVps = v.id; store.save();
   const inv = await hubInvite(name);
   if (!inv.ok) return inv;
   store.data.settings.teamCode = inv.code; store.data.settings.teamHost = true; store.save(); team.restart();
@@ -631,7 +658,7 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', () => {
   // Default: agents keep running in the background pty host; reopening the app reattaches.
   sessions.shutdown(store.data.settings.keepRunning !== false);
-  vps.stopTail();
+  vps.stopTails();
   vpsPerf.stop();
   perf.active(false);
   team.stop();

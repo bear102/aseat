@@ -77,10 +77,10 @@ class Namer {
     const conv = rec.agentSessionId;
     let text;
     if (rec.agent === 'codex') {
-      if (rec.host === 'vps') text = (await this.vps.run(`grep -F ${shq(conv)} ~/.codex/session_index.jsonl | tail -n 1`)).stdout;
+      if (rec.host === 'vps') text = (await this.vps.of(rec).run(`grep -F ${shq(conv)} ~/.codex/session_index.jsonl | tail -n 1`)).stdout;
       else { const f = path.join(this.codexUsage.home(rec), 'session_index.jsonl'); text = fs.existsSync(f) ? readTail(f, TAIL) : ''; }
     } else if (!rec.transcriptPath) return null;
-    else if (rec.host === 'vps') text = (await this.vps.run(`tail -c ${TAIL} ${shq(rec.transcriptPath)} | grep -E '"type":"(ai|custom)-title"' | tail -n 20`)).stdout;
+    else if (rec.host === 'vps') text = (await this.vps.of(rec).run(`tail -c ${TAIL} ${shq(rec.transcriptPath)} | grep -E '"type":"(ai|custom)-title"' | tail -n 20`)).stdout;
     else text = fs.existsSync(rec.transcriptPath) ? readTail(rec.transcriptPath, TAIL) : '';
     let ai = null, own = null;
     for (const line of String(text || '').split('\n')) {

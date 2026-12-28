@@ -42,7 +42,7 @@ class Files {
     const out = {};
     if (rec.host === 'vps') {
       const cmd = dirs.map((d, i) => { const p = shq(this.abs(rec, d)); return `[ -d ${p} ] && { printf '#${i}\\0'; find -H ${p} -mindepth 1 -maxdepth 1 -printf '%Y\\t%f\\0' 2>/dev/null; }`; }).join('; ');
-      const r = await this.vps.run(`${cmd}; true`);
+      const r = await this.vps.of(rec).run(`${cmd}; true`);
       if (r.code !== 0) throw new Error(r.stderr.trim() || 'Can\'t reach the VPS');
       let cur;
       for (const l of r.stdout.split('\0')) {
@@ -71,7 +71,7 @@ class Files {
     const a = this.abs(rec, from), b = this.abs(rec, to);
     if (a === b) return;
     if (rec.host === 'vps') {
-      const r = await this.vps.run(`if [ -e ${shq(b)} ] || [ -L ${shq(b)} ]; then echo ${shq(`"${path.posix.basename(b)}" already exists there`)} >&2; exit 17; fi; mv -nT -- ${shq(a)} ${shq(b)}`);
+      const r = await this.vps.of(rec).run(`if [ -e ${shq(b)} ] || [ -L ${shq(b)} ]; then echo ${shq(`"${path.posix.basename(b)}" already exists there`)} >&2; exit 17; fi; mv -nT -- ${shq(a)} ${shq(b)}`);
       if (r.code !== 0) throw new Error(r.stderr.trim() || 'Couldn\'t move it');
       return;
     }
@@ -99,7 +99,7 @@ class Files {
       const st = await fsp.stat(src);
       const name = path.basename(src);
       if (!name) throw new Error('Can\'t copy a whole drive');
-      if (rec.host === 'vps') { names.push(await this._upload(src, dir)); continue; }
+      if (rec.host === 'vps') { names.push(await this._upload(rec, src, dir)); continue; }
       if (st.isDirectory() && inside(src, dir)) throw new Error('Can\'t copy a folder into itself');
       const free = await freeName(dir, name, st.isDirectory()), to = path.join(dir, free);
       try { await fsp.cp(src, to, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true }); }
@@ -116,7 +116,7 @@ class Files {
     if (badName(name)) throw new Error('That name can\'t be used');
     const p = this.abs(rec, (dest ? dest + '/' : '') + name);
     if (rec.host === 'vps') {
-      const r = await this.vps.run(isDir ? `mkdir -- ${shq(p)}` : `set -C; : > ${shq(p)}`);
+      const r = await this.vps.of(rec).run(isDir ? `mkdir -- ${shq(p)}` : `set -C; : > ${shq(p)}`);
       if (r.code !== 0) throw new Error(/exist/i.test(r.stderr) ? `"${name}" already exists` : r.stderr.trim() || 'Couldn\'t create it');
       return;
     }
@@ -131,8 +131,9 @@ class Files {
   }
 
   // ----- VPS transfers: tar over ssh, unpacked in a temp folder first so nothing is overwritten -----
-  _ssh(cmd, stdio) {
-    return spawn(this.vps._ssh(), [...this.vps.batchArgs(), ...this.vps.sshArgs(), cmd], { windowsHide: true, env: this.vps.sshEnv(), stdio });
+  _ssh(rec, cmd, stdio) {
+    const v = this.vps.of(rec);
+    return spawn(v._ssh(), [...v.batchArgs(), ...v.sshArgs(), cmd], { windowsHide: true, env: v.sshEnv(), stdio });
   }
   _pipe(from, to) {
     from.stdout.pipe(to.stdin);
@@ -140,13 +141,13 @@ class Files {
     const end = (p) => new Promise((res) => { let err = '', out = ''; p.stderr?.on('data', (d) => (err += d)); if (p === to) p.stdout?.on('data', (d) => (out += d)); p.on('error', (e) => res({ code: 127, err: e.message, out })); p.on('close', (code) => res({ code, err: err.trim(), out })); });
     return Promise.all([end(from), end(to)]).then(([a, b]) => { if (a.code || b.code) throw new Error(b.err || a.err || 'Transfer failed'); return b.out; });
   }
-  _upload(src, dir) {
+  _upload(rec, src, dir) {
     const n = shq(path.basename(src));
     const cmd = `set -e; cd ${shq(dir)}; t=$(mktemp -d ./.aseat-XXXXXX); trap 'rm -rf "$t"' EXIT; tar -xf - -C "$t"; n=${n}; b=$n; x=; ` +
       'case "$n" in ?*.*) [ -d "$t/$n" ] || { b=${n%.*}; x=.${n##*.}; } ;; esac; i=1; o=$n; ' +
       'while [ -e "./$o" ] || [ -L "./$o" ]; do i=$((i+1)); o="$b ($i)$x"; done; mv -nT -- "$t/$n" "./$o"; printf %s "$o"';
     const tar = spawn(tarExe(), ['-cf', '-', '-C', path.dirname(src), `./${path.basename(src)}`], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    return this._pipe(tar, this._ssh(cmd, ['pipe', 'pipe', 'pipe']));
+    return this._pipe(tar, this._ssh(rec, cmd, ['pipe', 'pipe', 'pipe']));
   }
   async download(rec, rels, destDir) {
     const names = [];
@@ -154,7 +155,7 @@ class Files {
       const p = this.abs(rec, rel), name = path.posix.basename(p);
       const tmp = await fsp.mkdtemp(path.join(destDir, '.aseat-'));
       try {
-        await this._pipe(this._ssh(`tar -cf - -C ${shq(path.posix.dirname(p))} ${shq('./' + name)}`, ['ignore', 'pipe', 'pipe']),
+        await this._pipe(this._ssh(rec, `tar -cf - -C ${shq(path.posix.dirname(p))} ${shq('./' + name)}`, ['ignore', 'pipe', 'pipe']),
           spawn(tarExe(), ['-xf', '-', '-C', tmp], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }));
         const got = path.join(tmp, name), free = await freeName(destDir, name, (await fsp.lstat(got)).isDirectory());
         await fsp.rename(got, path.join(destDir, free));

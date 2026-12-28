@@ -83,7 +83,7 @@ class Hooks extends EventEmitter {
   // Returns the --settings argument for a session (a local file path, or a remote path for VPS).
   settingsArg(rec) {
     if (rec.agent !== 'claude') return null;
-    if (rec.host === 'vps') return `${this.vpsHome || '/root'}/.aseat/${rec.id}.json`;
+    if (rec.host === 'vps') return `${this.homeOf(rec)}/.aseat/${rec.id}.json`;
     const file = path.join(this.dir, `${rec.id}.json`);
     const json = this._settings((ev) => `node "${this.client}" ${ev}`, EVENTS);
     json.statusLine = { type: 'command', command: `node "${this.statusClient}"`, padding: 0 };
@@ -110,7 +110,7 @@ class Hooks extends EventEmitter {
     // identical for every session (the session id travels in AT_SESSION_ID). Until they're trusted
     // they don't run, and notify (turn finished) is the only signal.
     // VPS: bin/codex-hook (installed by vps.js) appends to events.log instead.
-    const remote = rec.host === 'vps' && `${this.vpsHome || '/root'}/.aseat/bin/codex-hook`;
+    const remote = rec.host === 'vps' && `${this.homeOf(rec)}/.aseat/bin/codex-hook`;
     const args = ['-c', remote ? `notify=['${remote}','notify']` : `notify=["node","${this.client}","codex"]`];
     for (const ev of CODEX_EVENTS) {
       if (remote && ev === 'PostToolUse') continue; // as for Claude on the VPS
@@ -120,13 +120,16 @@ class Hooks extends EventEmitter {
     return args;
   }
 
-  // Parse one VPS events.log line and emit it like a local hook.
-  vpsLine(line) {
+  // Parse one events.log line from the VPS with this id and emit it like a local hook. A server only
+  // speaks for its own sessions (ownerOf: 'local', a VPS id, or null for an unknown session).
+  vpsLine(line, vpsId) {
     const [sid, event, raw = ''] = line.split('\t');
     if (!sid || !event) return;
+    const owner = this.ownerOf?.(sid);
+    if (owner && owner !== vpsId) return;
     let p = {};
     if (event === 'Status') { this.emit('hook', sid, 'Status', statusFromRaw(raw), Date.now()); return; }
-    if (CTL.includes(event)) { try { this.emit(`vps-${event}`, sid, JSON.parse(raw)); } catch {} return; }
+    if (CTL.includes(event)) { try { this.emit(`vps-${event}`, sid, JSON.parse(raw), vpsId); } catch {} return; }
     this.log(`${sid} ${event} (vps)`);
     try { p = JSON.parse(raw); } catch {
       // Truncated payload: pull out the fields we need with regexes.

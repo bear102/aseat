@@ -1,6 +1,7 @@
 // VPS access over plain ssh (uses your ssh config).
 // Nothing to install on the server except tmux (and claude/codex).
 const { EventEmitter } = require('events');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -9,11 +10,14 @@ const { safeStorage } = require('electron');
 const { resolveExe, run } = require('./util');
 const BIN_DIR = path.join(__dirname, '..', '..', 'bin').replace('app.asar', 'app.asar.unpacked');
 
-class Vps extends EventEmitter {
-  constructor(store, hooks) {
-    super();
-    this.store = store;
-    this.hooks = hooks;
+const BASE = '/root/projects';
+
+// One server. Its settings are an entry in settings.vpsList, looked up by id each time.
+class Vps {
+  constructor(pool, id) {
+    this.pool = pool;
+    this.id = id;
+    this.hooks = pool.hooks;
     this.tailProc = null;
     this.tailRetries = 0;
     this.state = 'unknown'; // unknown | checking | ok | down | off
@@ -21,34 +25,38 @@ class Vps extends EventEmitter {
     this.checkedAt = 0;
   }
 
-  host() { return this.store.data.settings.vpsHost || 'vps'; }
-  enabled() { return !!this.store.data.settings.vpsHost; }
+  cfg() { return this.pool.configs().find((c) => c.id === this.id) || {}; } // {}: removed in Settings
+  get name() { return this.cfg().name || 'VPS'; }
+  host() { return this.cfg().host || ''; }
+  enabled() { return !!this.cfg().host; }
+  base() { return this.cfg().baseDir || BASE; }
   _ssh() { return resolveExe('ssh') || 'ssh'; }
 
-  // ssh options + host. Optional key file (settings.vpsKey) so no ~/.ssh/config entry is needed.
+  // ssh options + host. Optional key file (cfg.key) so no ~/.ssh/config entry is needed.
   // keepalive: probe a dead connection in about 45 s instead of hanging.
   sshArgs() {
-    const st = this.store.data.settings;
-    const auth = st.vpsAuth === 'password' ? ['-o', 'PreferredAuthentications=password,keyboard-interactive', '-o', 'PubkeyAuthentication=no', '-o', 'NumberOfPasswordPrompts=1']
-      : st.vpsKey ? ['-i', st.vpsKey, '-o', 'IdentitiesOnly=yes'] : [];
+    const c = this.cfg();
+    const auth = c.auth === 'password' ? ['-o', 'PreferredAuthentications=password,keyboard-interactive', '-o', 'PubkeyAuthentication=no', '-o', 'NumberOfPasswordPrompts=1']
+      : c.key ? ['-i', c.key, '-o', 'IdentitiesOnly=yes'] : [];
     return ['-o', 'ConnectTimeout=8', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', ...auth, this.host()];
   }
 
   // Non-interactive ssh: BatchMode for keys; for a password, ssh asks bin/askpass instead of a prompt.
-  batchArgs() { return this.store.data.settings.vpsAuth === 'password' ? [] : ['-o', 'BatchMode=yes']; }
+  batchArgs() { return this.cfg().auth === 'password' ? [] : ['-o', 'BatchMode=yes']; }
 
   // Env for any ssh we spawn. Password mode: SSH_ASKPASS feeds the decrypted password.
   sshEnv(base = process.env) {
-    const st = this.store.data.settings;
-    if (st.vpsAuth !== 'password' || !st.vpsPasswordEnc) return base;
+    const c = this.cfg();
+    if (c.auth !== 'password' || !c.passwordEnc) return base;
     let pw = '';
-    try { pw = safeStorage.decryptString(Buffer.from(st.vpsPasswordEnc, 'base64')); } catch {}
+    try { pw = safeStorage.decryptString(Buffer.from(c.passwordEnc, 'base64')); } catch {}
     return { ...base, SSH_ASKPASS: path.join(BIN_DIR, 'askpass.cmd'), SSH_ASKPASS_REQUIRE: 'force', DISPLAY: base.DISPLAY || ':0',
       AT_VPS_PW: pw, AT_NODE: process.execPath, ELECTRON_RUN_AS_NODE: '1' };
   }
 
   // Run a command on the VPS. Resolves { code, stdout, stderr }.
   run(cmd, { input, timeout = 20000 } = {}) {
+    if (!this.enabled()) return Promise.resolve({ code: 255, stdout: '', stderr: 'this VPS is not in Settings any more' });
     return new Promise((resolve) => {
       const p = spawn(this._ssh(), [...this.batchArgs(), ...this.sshArgs(), cmd], { windowsHide: true, env: this.sshEnv() });
       let out = '', err = '';
@@ -63,6 +71,7 @@ class Vps extends EventEmitter {
 
   // Run a command on the VPS and save what it prints, byte for byte, in a new file.
   async fetch(cmd, file) {
+    if (!this.enabled()) throw new Error('This VPS is not in Settings any more');
     const p = spawn(this._ssh(), [...this.batchArgs(), ...this.sshArgs(), cmd], { windowsHide: true, env: this.sshEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
     let err = '';
     p.stderr.on('data', (d) => (err += d));
@@ -81,7 +90,14 @@ class Vps extends EventEmitter {
   _set(state, error = '') {
     this.state = state; this.error = error;
     if (state !== 'checking') this.checkedAt = Date.now();
-    this.emit('state', state, error);
+    this.pool.emit('state', this);
+  }
+
+  // Its address or login changed: forget what we knew about the old one.
+  reset() {
+    this.state = 'unknown'; this.error = ''; this.checkedAt = 0; this.home = null;
+    this.atctlInstalled = false; this.restored = false; this.tailRetries = 0;
+    try { this.tailProc?.kill(); } catch {} // starts again by itself, at the new address
   }
 
   // Keep the state current: cheap to call often (timer, window focus, selecting a VPS session).
@@ -115,7 +131,6 @@ class Vps extends EventEmitter {
     const info = {};
     for (const line of r.stdout.split('\n')) { const i = line.indexOf('='); if (i > 0) info[line.slice(0, i)] = line.slice(i + 1).trim(); }
     this.home = info.home || '/root';
-    this.hooks.vpsHome = this.home;
     this._set('ok');
     return { ok: true, state: 'ok', info };
   }
@@ -156,7 +171,7 @@ class Vps extends EventEmitter {
 
   // One long-lived ssh connection that streams hook events from all VPS sessions.
   startTail() {
-    if (!this.enabled() || this.tailProc) return;
+    if (!this.enabled() || this.tailProc || this._stopped) return;
     const p = spawn(this._ssh(), [...this.batchArgs(), ...this.sshArgs(),
       'mkdir -p ~/.aseat && touch ~/.aseat/events.log && tail -n0 -F ~/.aseat/events.log'], { windowsHide: true, env: this.sshEnv() });
     this.tailProc = p;
@@ -166,7 +181,7 @@ class Vps extends EventEmitter {
       this.tailRetries = 0;
       buf += d;
       let i;
-      while ((i = buf.indexOf('\n')) >= 0) { this.hooks.vpsLine(buf.slice(0, i)); buf = buf.slice(i + 1); }
+      while ((i = buf.indexOf('\n')) >= 0) { this.hooks.vpsLine(buf.slice(0, i), this.id); buf = buf.slice(i + 1); }
     });
     p.on('error', () => {});
     p.on('close', () => {
@@ -181,8 +196,7 @@ class Vps extends EventEmitter {
 
   // List folders under the VPS projects dir (for the new-session dialog).
   async listProjects() {
-    const base = this.store.data.settings.vpsBaseDir || '/root/projects';
-    const r = await this.run(`ls -1d ${base}/*/ 2>/dev/null`);
+    const r = await this.run(`ls -1d ${this.base()}/*/ 2>/dev/null`);
     return r.stdout.split('\n').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
   }
 
@@ -191,7 +205,7 @@ class Vps extends EventEmitter {
     const branch = (await run('git', ['-C', localDir, 'rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
     const url = (await run('git', ['-C', localDir, 'remote', 'get-url', 'origin'])).stdout.trim();
     if (!branch || !url) return { ok: false, error: 'local folder needs a git remote "origin"' };
-    const push = await run('git', ['-C', localDir, 'push', '-u', 'origin', branch], { env: { ...process.env, ...this.github?.sessionEnv(process.env) } });
+    const push = await run('git', ['-C', localDir, 'push', '-u', 'origin', branch], { env: { ...process.env, ...this.pool.github?.sessionEnv(process.env) } });
     if (push.code !== 0) return { ok: false, error: push.stderr };
     const q = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
     // Never pull one repo into a folder that already holds a different one.
@@ -207,4 +221,68 @@ class Vps extends EventEmitter {
   }
 }
 
-module.exports = { Vps };
+// All servers in settings.vpsList. The first one is the default. Emits 'state' (server) when one changes.
+class VpsPool extends EventEmitter {
+  constructor(store, hooks) {
+    super();
+    this.store = store;
+    this.hooks = hooks;
+    this.map = new Map(); // id -> Vps
+    hooks.homeOf = (rec) => this.of(rec).home || '/root';
+  }
+
+  configs() { return this.store.data.settings.vpsList; }
+  get(id) { if (!this.map.has(id)) this.map.set(id, new Vps(this, id)); return this.map.get(id); }
+  of(rec) { return this.get(rec.vpsId || 'vps'); } // the server a session is on
+  all() { return this.configs().map((c) => this.get(c.id)); }
+  main() { return this.all()[0] || null; }
+  many() { return this.configs().length > 1; }
+  // By id, name or address, as a person or agent would type it.
+  find(q) {
+    const want = String(q ?? '').trim().toLowerCase();
+    for (const k of ['id', 'name', 'host']) { const c = this.configs().find((x) => x[k].toLowerCase() === want); if (c) return this.get(c.id); }
+    return null;
+  }
+  // What to call a session's server: only worth a name when there are several.
+  label(rec) { return rec.host === 'vps' && this.many() ? this.of(rec).name : null; }
+  states() { return this.all().map((v) => ({ id: v.id, name: v.name, state: v.state, error: v.error })); }
+
+  // Add a server (no id) or change one. passwordEnc: already encrypted, left out to keep the saved one.
+  // Returns { ok, id, changed } (changed: it connects differently now) or { ok: false, error }.
+  save({ id, name, host, key, auth, passwordEnc, baseDir }) {
+    const list = this.configs(), old = id ? list.find((c) => c.id === id) : null;
+    if (id && !old) return { ok: false, error: 'That VPS was removed' };
+    const text = (v) => String(v ?? '').replace(/[\x00-\x1f\x7f|]+/g, ' ').trim(); // | separates fields in AT_VPS_n
+    host = text(host); name = text(name).slice(0, 40); key = text(key);
+    baseDir = text(baseDir).replace(/(.)\/+$/, '$1') || BASE;
+    if (!host) return { ok: false, error: 'Enter the SSH host, e.g. root@1.2.3.4' };
+    if (host.startsWith('-') || /\s/.test(host)) return { ok: false, error: `"${host}" isn't an SSH host` };
+    const taken = (n) => list.some((c) => c !== old && c.name.toLowerCase() === n.toLowerCase());
+    if (name && taken(name)) return { ok: false, error: `Another VPS is already called "${name}"` };
+    if (!name) { const base = old?.name || host.replace(/^.*@/, ''); name = base; for (let i = 2; taken(name); i++) name = `${base}-${i}`; }
+    const next = { id: old?.id || (list.length ? 'v' + crypto.randomBytes(4).toString('hex') : 'vps'), name, host, key,
+      auth: auth === 'password' ? 'password' : 'key', passwordEnc: passwordEnc || old?.passwordEnc || '', baseDir };
+    const changed = !old || ['host', 'key', 'auth', 'passwordEnc'].some((k) => (old[k] || '') !== next[k]);
+    if (old) Object.assign(old, next); else list.push(next);
+    this.store.save();
+    if (changed) this.get(next.id).reset();
+    return { ok: true, id: next.id, changed };
+  }
+  makeDefault(id) {
+    const list = this.configs(), i = list.findIndex((c) => c.id === id);
+    if (i > 0) { list.unshift(...list.splice(i, 1)); this.store.save(); }
+  }
+  remove(id) {
+    const list = this.configs(), i = list.findIndex((c) => c.id === id);
+    if (i < 0) return;
+    this.get(id).stopTail();
+    this.map.delete(id);
+    list.splice(i, 1);
+    delete this.store.data.settings.recentDirs?.[id];
+    for (const k of [id, `codex:${id}`]) delete this.store.data.limits?.[k];
+    this.store.save();
+  }
+  stopTails() { for (const v of this.map.values()) v.stopTail(); }
+}
+
+module.exports = { Vps, VpsPool };

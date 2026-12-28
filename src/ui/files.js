@@ -236,8 +236,8 @@ window.addEventListener('drop', (e) => {
   const hit = pane && [...terms].find(([, t]) => t.pane === pane);
   const s = hit && sessions.find((x) => x.id === hit[0]);
   if (!s) return;
-  const from = own ? sessions.find((x) => x.id === own.id)?.host : 'local';
-  if (from !== s.host) return fxFail(s.host === 'vps' ? 'That file is on this PC. Drop it into Files to upload it first.' : 'That file is on the VPS. Right-click it to download it first.');
+  const src = own ? sessions.find((x) => x.id === own.id) : { host: 'local' };
+  if (!src || placeKey(src) !== placeKey(s)) return fxFail(src?.host === 'vps' && s.host === 'vps' ? `That file is on ${vpsName(src)}, not on ${vpsName(s)}. Right-click it to download it, then upload it there.` : s.host === 'vps' ? 'That file is on this PC. Drop it into Files to upload it first.' : 'That file is on the VPS. Right-click it to download it first.');
   const list = own ? own.paths : paths;
   if (!list.length) return;
   select(s.id, false);
