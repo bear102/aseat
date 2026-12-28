@@ -12,6 +12,7 @@ const { Extensions } = require('./main/extensions');
 const { healthCheck } = require('./main/health');
 const { run, resolveExe, clearExeCache, shq } = require('./main/util');
 const { Git } = require('./main/git');
+const { removeWorktree, isWorktree } = require('./main/worktree');
 const { Github } = require('./main/github');
 const { Files } = require('./main/files');
 const { Paths } = require('./main/paths');
@@ -458,15 +459,19 @@ h('session:create', async (opts) => {
 h('session:start', (id, cols, rows, resume) => sessions.start(id, cols, rows, { resume }));
 h('session:stop', (id) => sessions.stop(id));
 h('session:restartAll', () => sessions.restartAll());
-h('session:remove', async (id, removeWorktree) => {
+// { ok, error }: the session is always removed; error says why its worktree wasn't.
+h('session:remove', async (id, withWorktree) => {
   const rec = sessions.get(id);
-  await sessions.remove(id);
-  if (removeWorktree && rec?.host === 'local' && rec.cwd && /[\\/](\.claude[\\/]worktrees|\.worktrees)[\\/]/.test(rec.cwd)) {
-    const r = await run('git', ['-C', rec.cwd, 'rev-parse', '--git-common-dir']);
-    const main = r.code === 0 ? path.dirname(path.resolve(rec.cwd, r.stdout.trim())) : null;
-    if (main) await run('git', ['-C', main, 'worktree', 'remove', rec.cwd]);
+  const tree = withWorktree && rec?.host === 'local' && isWorktree(rec.cwd) ? rec.cwd : null;
+  let exited = true;
+  if (tree) { // a running agent keeps its folder open, which would leave it half deleted
+    await sessions.stop(id);
+    for (const end = Date.now() + 10000; !(exited = !sessions._runtime(id).proc) && Date.now() < end;) await new Promise((r) => setTimeout(r, 50));
   }
-  return true;
+  await sessions.remove(id);
+  if (!tree) return { ok: true };
+  if (!exited) return { ok: false, error: `The worktree was not removed: the agent in it hasn't stopped yet.\n${tree}` };
+  return removeWorktree(tree);
 });
 h('session:update', (id, patch) => sessions.update(id, patch));
 h('session:autoName', (id, on) => sessions.setAutoName(id, on));

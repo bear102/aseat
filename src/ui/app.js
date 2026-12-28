@@ -976,9 +976,10 @@ $('#list').addEventListener('scroll', closeCtxMenu);
 async function removeSession(s) {
   const wt = s.host === 'local' && /[\\/](\.claude[\\/]worktrees|\.worktrees)[\\/]/.test(s.cwd || '');
   if (settings.confirmClose && !confirm(`Remove "${s.name}"? This stops the agent.${wt ? '\nIts git worktree will be removed too (only if it has no uncommitted changes).' : ''}`)) return;
-  await api.session.remove(s.id, wt);
+  const r = await api.session.remove(s.id, wt);
   terms.get(s.id)?.term.dispose(); terms.get(s.id)?.pane.remove(); terms.delete(s.id);
   if (activeId === s.id) activeId = board().ids.find((id) => id !== s.id) || null;
+  if (r.error) alert(`"${s.name}" was removed.\n${r.error}`);
 }
 
 api.onSessions((list) => {
