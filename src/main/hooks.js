@@ -3,6 +3,7 @@
 // hook-client.js, which writes one JSON line to our named pipe.
 // VPS: hooks append a line to ~/.aseat/events.log; vps.js tails it.
 const { EventEmitter } = require('events');
+const crypto = require('crypto');
 const fs = require('fs');
 const net = require('net');
 const os = require('os');
@@ -15,6 +16,9 @@ const EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse',
 const CODEX_EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PermissionRequest', 'Stop', 'Interrupt'];
 // atctl commands that go through the app.
 const CTL = ['ctl-send', 'ctl-note', 'ctl-reply', 'ctl-spawn', 'ctl-close', 'ctl-run', 'ctl-output', 'ctl-name'];
+// The only ones a sandboxed agent may use (see listenMsg): they pass text on, and never run a command,
+// start a session or return a login.
+const MSG = ['ctl-send', 'ctl-reply', 'ctl-name'];
 // VPS: skip PostToolUse (large payloads, PreToolUse already says "working").
 const VPS_EVENTS = EVENTS.filter((e) => e !== 'PostToolUse');
 
@@ -72,6 +76,40 @@ class Hooks extends EventEmitter {
     });
     this.server.on('error', (e) => console.error('hook pipe error', e));
     this.server.listen(PIPE);
+    this.listenMsg();
+  }
+
+  // Codex runs commands in a sandbox that may not write to the pipe above (EPERM), so `atctl send` failed there.
+  // This second pipe is open to it, but takes only MSG, from a local session, with the key in msg.json: other
+  // Windows accounts can't read that file, and the sandbox can read but not change it.
+  listenMsg() {
+    if (process.platform !== 'win32') return;
+    const pipe = `${PIPE}-msg-${crypto.randomBytes(8).toString('hex')}`, key = crypto.randomBytes(32).toString('hex');
+    this.msgServer = net.createServer((sock) => {
+      let buf = '';
+      const end = (r) => { try { sock.end(JSON.stringify(r) + '\n'); } catch {} };
+      sock.setEncoding('utf8');
+      sock.on('error', () => {});
+      sock.setTimeout(60000, () => sock.destroy());
+      sock.on('data', (d) => {
+        if (buf === null) return; // one request per connection
+        buf += d;
+        const i = buf.indexOf('\n');
+        if (i < 0) { if (buf.length > 1e6) sock.destroy(); return; }
+        let m = null;
+        try { m = JSON.parse(buf.slice(0, i)); } catch {}
+        buf = null;
+        if (!m || m.key !== key) return end({ ok: false, error: 'not allowed' });
+        if (!MSG.includes(m.event)) return end({ ok: false, error: 'not allowed from inside a sandbox' });
+        if (!this.isLocal?.(m.sid)) return end({ ok: false, error: 'this only works inside an ASEAT session' });
+        this.log(`${m.sid} ${m.event} (sandbox)`);
+        this.emit(m.event, m.sid, { ...m.payload, sandbox: true }, end);
+      });
+    });
+    this.msgServer.on('error', (e) => console.error('message pipe error', e));
+    this.msgServer.listen({ path: pipe, readableAll: true, writableAll: true }, () => {
+      try { fs.writeFileSync(path.join(this.dir, '..', 'msg.json'), JSON.stringify({ pipe, key })); } catch (e) { console.error('msg.json', e); }
+    });
   }
 
   _settings(cmdFor, events) {

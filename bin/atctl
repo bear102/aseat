@@ -76,15 +76,27 @@ function callApp(event, payload, wait, done) {
     return poll();
   }
   const PIPE = process.env.AT_PIPE || `\\\\.\\pipe\\aseat-hooks-${os.userInfo().username}`;
-  const sock = net.connect(PIPE);
-  sock.on('error', () => { console.error('atctl: ASEAT is not running'); process.exit(1); });
-  sock.setTimeout(wait, () => { console.error('atctl: no answer from the app'); process.exit(1); });
-  sock.on('connect', () => sock.write(JSON.stringify({ sid: me || 'atctl', event, payload }) + '\n'));
-  let buf = '';
-  sock.setEncoding('utf8');
-  sock.on('data', (d) => {
-    buf += d; if (!buf.includes('\n')) return;
-    done(JSON.parse(buf.split('\n')[0]));
+  const ask = (pipe, key, failed) => {
+    const sock = net.connect(pipe);
+    sock.on('error', failed);
+    sock.setTimeout(wait, () => { console.error('atctl: no answer from the app'); process.exit(1); });
+    sock.on('connect', () => sock.write(JSON.stringify({ sid: me || 'atctl', event, payload, key }) + '\n'));
+    let buf = '';
+    sock.setEncoding('utf8');
+    sock.on('data', (d) => {
+      buf += d; if (!buf.includes('\n')) return;
+      done(JSON.parse(buf.split('\n')[0]));
+    });
+  };
+  const fail = (m) => { console.error(`atctl: ${m}`); process.exit(1); };
+  const denied = (e) => e.code === 'EPERM' || e.code === 'EACCES';
+  ask(PIPE, undefined, (e) => {
+    if (!denied(e)) return fail('ASEAT is not running');
+    // Inside a sandbox (Codex): ASEAT is running, but only its message pipe can be reached.
+    if (!['ctl-send', 'ctl-reply', 'ctl-name'].includes(event)) return fail(`ASEAT is running, but this sandbox blocks "atctl ${cmd}". Run it outside the sandbox, or ask the user to. (send, reply, name, list, show and wait work in here.)`);
+    let m;
+    try { m = JSON.parse(fs.readFileSync(path.join(path.dirname(file), 'msg.json'), 'utf8')); } catch { return fail('ASEAT is running, but this sandbox blocks messages to it. The user has to close and reopen the ASEAT window once.'); }
+    ask(m.pipe, m.key, (e2) => fail(denied(e2) ? 'ASEAT is running, but this sandbox blocks messages to it. Run this outside the sandbox.' : 'ASEAT is not running'));
   });
 }
 

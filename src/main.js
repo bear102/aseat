@@ -189,12 +189,13 @@ async function ctlReply(fromId, { to }, reply) {
 hooks.on('vps-ctl-note', (fromId, p, vid) => teamNote(fromId, p, (r) => vps.get(vid).reply(p.nonce, r).catch(() => {})));
 // Messages from agents are typed into a terminal: no Enter, Esc or other control keys in them.
 const oneLine = (text) => String(text).replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ');
-function ctlSend(fromId, { to, text }, reply) {
+function ctlSend(fromId, { to, text, sandbox }, reply) {
   const from = sessions.get(fromId);
   // user/session: a teammate's session, relayed through the team hub.
   const tm = /^([^/]+)\/(.+)$/.exec(String(to));
   if (tm && team.cfg()) {
     if (tm[1] === team.me()) to = tm[2];
+    else if (sandbox) return reply({ ok: false, error: 'messages to teammates leave this PC, so they can\'t be sent from inside a sandbox' });
     else return team.send(tm[1], tm[2], String(text), from?.name || fromId)
       .then(() => { flow.message('team', fromId, teamNode(String(to)), text); reply({ ok: true, to, via: 'team' }); }, (e) => reply({ ok: false, error: e.message }));
   }
@@ -641,6 +642,7 @@ h('team:state', () => ({ state: team.state, error: team.error, user: team.me(), 
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
 
 app.whenReady().then(async () => {
+  hooks.isLocal = (id) => sessions.get(id)?.host === 'local';
   hooks.listen();
   github.start();
   // Connect to the pty host first and pick up sessions that kept running while the app was closed.
