@@ -133,7 +133,7 @@ class Files {
   // ----- VPS transfers: tar over ssh, unpacked in a temp folder first so nothing is overwritten -----
   _ssh(rec, cmd, stdio) {
     const v = this.vps.of(rec);
-    return spawn(v._ssh(), [...v.batchArgs(), ...v.sshArgs(), cmd], { windowsHide: true, env: v.sshEnv(), stdio });
+    return spawn(v._ssh(), [...v.batchArgs(), ...v.sshArgs(), v.shell(cmd)], { windowsHide: true, env: v.sshEnv(), stdio });
   }
   _pipe(from, to) {
     from.stdout.pipe(to.stdin);

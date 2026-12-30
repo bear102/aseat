@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const { resolveExe, clearExeCache, run, shq } = require('./util');
 const replies = require('./replies');
+const { bashPath } = require('./vps');
 
 const MAX_CHILDREN = 4;   // open at once, per caller
 const MAX_TOTAL = 12;     // open at once, all spawned sessions together
@@ -82,16 +83,18 @@ class Spawner {
     if (host === 'vps') {
       const named = typeof p.vps === 'string' && p.vps ? this.vps.find(p.vps) : undefined;
       if (named === null) return no(`no VPS called "${p.vps}" (there is: ${this.vps.hosts().map((v) => v.name).join(', ')})`);
-      if (named?.windows()) return no(`"${named.name}" is a Windows server: sessions can't run there. Use it over ssh: atvps --on "${named.name}" run "..."`);
       server = caller.host === 'vps' ? this.vps.of(caller) : named || this.vps.main();
       if (named && named !== server) return no('a session on a VPS can only start sessions on that same VPS');
       if (server.state !== 'ok') {
         const c = await server.check();
         if (!c.ok) return no(`VPS not reachable: ${c.error || c.state}`);
       }
+      const cant = server.cant?.(agent);
+      if (cant) return no(cant);
     }
     let cwd = p.dir || (caller.host === host ? caller.cwd : server.base());
     if (host === 'vps') {
+      if (server.windows?.()) cwd = bashPath(cwd);
       if (!cwd.startsWith('/')) return no('--dir must be a full path on the VPS');
       cwd = path.posix.normalize(cwd);
       const t = await server.run(`cd ${shq(cwd)} && pwd -P`);
@@ -123,7 +126,7 @@ class Spawner {
     if (p.worktree) {
       const w = await this._worktree(server, cwd, name);
       if (!w.ok) return w;
-      opts.cwd = tree = w.dir;
+      opts.cwd = tree = server?.windows?.() ? bashPath(w.dir) : w.dir;
     }
     if (prompt) {
       opts.firstPrompt = shell ? prompt : `[task from session "${caller.name}"]\n${prompt}\n\n(When you finish, end with a short summary: "${caller.name}" reads your last answer.)`;

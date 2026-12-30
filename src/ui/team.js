@@ -27,7 +27,7 @@ async function openTeam() {
     b.append(el('h4', '', 'Join a team'), field('Invite code (from the host)', code), join);
     const name = input('', { placeholder: 'your name, e.g. alice' });
     const port = input(7433, { type: 'number' });
-    const servers = vpsHosts(), which = el('select');
+    const servers = linuxHosts(), which = el('select');
     for (const c of servers) which.append(Object.assign(el('option', '', `${c.name} (${c.host})`), { value: c.id }));
     const host = el('button', '', 'Host on my VPS');
     host.onclick = busy(host, async () => { const r = await api.team.host(name.value.trim(), +port.value || 7433, which.value); show(r, r.info || 'Hub running'); if (r.ok) reopen(); });

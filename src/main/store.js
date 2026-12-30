@@ -29,7 +29,7 @@ class Store {
         confirmClose: false, // ask before removing/closing a session (off: close at once)
         autoName: true,      // name agent sessions after their work (src/main/namer.js)
         shareClaudeMd: true, // extra Claude profiles import ~/.claude/CLAUDE.md
-        layout: 'single',    // 'single' | 'grid'
+        layout: 'single',    // 'single' | 'grid' | 'map'
       },
     };
     for (const f of [this.file, this.file + '.bak']) {

@@ -88,7 +88,7 @@ function vpsSettings(dialog) {
     const key = input(v.key, { placeholder: 'C:\\Users\\you\\.ssh\\vps_ed25519 (optional)' });
     const base = input(v.baseDir, { placeholder: '/root/projects' });
     const kind = el('select');
-    for (const [k, t] of [['linux', 'Linux: sessions can run on it'], ['windows', 'Windows: agents only use it over SSH']]) kind.append(Object.assign(el('option', '', t), { value: k }));
+    for (const [k, t] of [['linux', 'Linux: sessions can run on it'], ['windows', 'Windows: Claude sessions and PowerShell can run on it']]) kind.append(Object.assign(el('option', '', t), { value: k }));
     kind.value = v.kind || 'linux';
     // Sign-in: key file, or a password (saved encrypted; never shown again, only replaced).
     const auth = el('select');
@@ -98,10 +98,10 @@ function vpsSettings(dialog) {
     const pw = input('', { type: 'password', placeholder: v.passwordEnc ? saved : 'VPS password' });
     const keyField = field('SSH key file', key), pwField = field('Password', pw), out = note('');
     const authField = field('Sign in with', auth), baseField = field('Projects folder on it', base);
-    const winNote = note('Agents on this PC are told about it and can run commands and copy files there (atvps). It needs its SSH server on, and a key: agents can\'t type a password. Sessions started from now on know about it.');
+    const winNote = note('Agents on this PC are told about it and can run commands and copy files there (atvps). It needs its SSH server on, and a key: agents can\'t type a password. Sessions on it also need Git, PowerShell 7, psmux and Claude Code there. Agents there have all the rights of the account it signs in with. Sessions started from now on know about it.');
     const syncAuth = () => {
       const win = kind.value === 'windows', pass = !win && auth.value === 'password';
-      keyField.hidden = pass; pwField.hidden = !pass; authField.hidden = baseField.hidden = win; winNote.hidden = !win;
+      keyField.hidden = pass; pwField.hidden = !pass; authField.hidden = win; winNote.hidden = !win;
     };
     syncAuth();
 
@@ -145,8 +145,8 @@ function vpsSettings(dialog) {
     function drawHead() {
       const x = cfg(), st = vpsStates.find((y) => y.id === id), info = el('div', 'grow');
       const dot = el('span', `dot ${st?.state || ''}`); dot.title = st ? `${VPS_STATE[st.state] || st.state}${st.error ? `: ${st.error}` : ''}` : '';
-      info.append(el('b', '', x?.name || 'New VPS'), el('div', 'sub', x ? `${x.host}${x.kind === 'windows' ? ' · Windows, SSH only' : ''}` : ''));
-      const first = vpsHosts()[0]?.id === id, many = vpsHosts().length > 1 && x?.kind !== 'windows';
+      info.append(el('b', '', x?.name || 'New VPS'), el('div', 'sub', x ? `${x.host}${x.kind === 'windows' ? ' · Windows' : ''}` : ''));
+      const first = vpsHosts()[0]?.id === id, many = linuxHosts().length > 1 && x?.kind !== 'windows';
       const def = many && x ? btn(first ? '★ default' : 'make default', async () => { await act(api.vps.makeDefault(id)); for (const d of cards.values()) d(); }, 'Used when nobody says which VPS') : '';
       head.replaceChildren(dot, info, def, btn(form.hidden ? 'Edit' : 'Close', () => { form.hidden = !form.hidden; drawHead(); }));
     }

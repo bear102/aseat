@@ -15,7 +15,7 @@ process.env.AT_PIPE = `\\\\.\\pipe\\aseat-test-${process.pid}`;
 const { Hooks } = require('../src/main/hooks');
 const hooks = new Hooks(dir), seen = [];
 hooks.isLocal = (id) => id === 'me';
-for (const ev of ['ctl-send', 'ctl-reply', 'ctl-name', 'ctl-run', 'ctl-spawn', 'ctl-close', 'ctl-note', 'ctl-output'])
+for (const ev of ['ctl-send', 'ctl-reply', 'ctl-name', 'ctl-run', 'ctl-spawn', 'ctl-close', 'ctl-note', 'ctl-output', 'ctl-todo'])
   hooks.on(ev, (sid, p, reply) => { seen.push([ev, sid, p]); reply({ ok: true, to: p.to, status: 'idle', name: p.name }); });
 hooks.on('ctl-github', (p, reply) => { seen.push(['ctl-github']); reply({ ok: true, password: 'secret' }); });
 hooks.on('hook', (...a) => seen.push(['hook', ...a]));

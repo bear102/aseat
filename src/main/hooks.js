@@ -15,10 +15,10 @@ const EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse',
 // Codex's own hooks (same names and payloads as Claude's). Interrupt: the user pressed Esc mid-turn (no Stop then).
 const CODEX_EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PermissionRequest', 'Stop', 'Interrupt'];
 // atctl commands that go through the app.
-const CTL = ['ctl-send', 'ctl-note', 'ctl-reply', 'ctl-spawn', 'ctl-close', 'ctl-run', 'ctl-output', 'ctl-name'];
+const CTL = ['ctl-send', 'ctl-note', 'ctl-reply', 'ctl-spawn', 'ctl-close', 'ctl-run', 'ctl-output', 'ctl-name', 'ctl-todo'];
 // The only ones a sandboxed agent may use (see listenMsg): they pass text on, and never run a command,
 // start a session or return a login.
-const MSG = ['ctl-send', 'ctl-reply', 'ctl-name'];
+const MSG = ['ctl-send', 'ctl-reply', 'ctl-name', 'ctl-todo'];
 // VPS: skip PostToolUse (large payloads, PreToolUse already says "working").
 const VPS_EVENTS = EVENTS.filter((e) => e !== 'PostToolUse');
 

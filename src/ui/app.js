@@ -8,6 +8,7 @@ let sessions = [];
 let profiles = [];
 let settings = {};
 let activeId = null;
+let mapTerm = false; // Map layout: is the selected session's terminal open beside the map?
 let init0 = {}; // app:init result (home folder etc.)
 const afterRender = []; // callbacks (git panel, status bar) run after the sidebar redraws
 const terms = new Map(); // id -> { term, fit, webgl, pane, offset }
@@ -245,7 +246,8 @@ function showBoard(id) {
   return true;
 }
 function switchBoard(id) {
-  if (!showBoard(id)) return;
+  if (settings.layout === 'map') { mapTerm = false; setTimeout(() => fitMap(id, true)); } // zoom to it, also when it's the current one
+  if (!showBoard(id)) { if (settings.layout === 'map') render(); return; }
   activeId = boardPick(board());
   keepBorder = activeId; // you haven't clicked into it yet: a green "finished" border stays
   renderList();
@@ -468,7 +470,9 @@ function placePane(dragId, targetId, zone) {
 // ---------- layout ----------
 function visibleIds() {
   if (settings.layout === 'grid') return byOrder(boardSessions(), board()?.paneOrder).slice(0, 9).map((s) => s.id);
-  return sessions.some((s) => s.id === activeId) ? [activeId] : [];
+  const one = sessions.some((s) => s.id === activeId) ? [activeId] : [];
+  if (settings.layout !== 'map') return one;
+  return [...new Set([...(mapTerm ? one : []), ...mapLive.keys()])]; // beside the map, and on zoomed-in cards
 }
 
 // GPU drawing, only for panes on screen: the browser allows about 16 contexts and drops the oldest beyond that.
@@ -489,10 +493,11 @@ function dropWebgl(t) {
 
 async function render() {
   const main = $('#main');
-  const ids = visibleIds();
+  const all = visibleIds(), ids = all.filter((id) => !onMap(id)); // terminals on the map have their own places (map.js)
   main.classList.toggle('grid', settings.layout === 'grid');
   const empty = $('#empty');
-  empty.style.display = ids.length ? 'none' : '';
+  empty.style.display = ids.length || (settings.layout === 'map' && sessions.length) ? 'none' : '';
+  layoutMap(ids.length > 0);
   empty.firstElementChild.textContent = sessions.length ? `"${board().name}" is empty.` : 'No sessions yet.';
   empty.lastElementChild.textContent = sessions.length ? ', or drag a terminal onto this board in the sidebar.' : '.';
   const n = ids.length;
@@ -500,7 +505,7 @@ async function render() {
 
   // detach hidden panes (drop their WebGL context)
   for (const [id, t] of terms) {
-    if (!ids.includes(id) && t.pane.parentNode) { t.pane.remove(); dropWebgl(t); }
+    if (!all.includes(id) && t.pane.parentNode) { t.pane.remove(); dropWebgl(t); }
   }
   // One .grid-col per column, each with its own pane heights, so resizing in one column leaves the
   // others alone. Which pane sits in which column is remembered, so removing one doesn't shuffle the rest.
@@ -509,32 +514,43 @@ async function render() {
   const boxes = [...main.querySelectorAll(':scope > .grid-col')];
   while (boxes.length < layout.length) { const c = el('div', 'grid-col'); main.appendChild(c); boxes.push(c); }
   while (boxes.length > layout.length) boxes.pop().remove();
-  layout.forEach((col, c) => col.forEach((id) => {
+  const show = (id, box) => {
     const s = sessions.find((x) => x.id === id);
     const t = getTerm(s);
-    boxes[c].appendChild(t.pane); // appending in order also keeps each column in order
+    if (!t.pane.parentNode) t.behind = true; // it missed what was printed meanwhile
+    if (box !== t.pane.parentNode || box.classList.contains('grid-col')) box.appendChild(t.pane); // appending in order also keeps each column in order
     if (!t.opened) { t.term.open(t.box); t.opened = true; }
-    if (!t.webgl) addWebgl(t);
+    if (onMap(id)) dropWebgl(t); // it rounds letters to whole pixels, so they wouldn't fill the card
+    else if (!t.webgl) addWebgl(t);
     updatePane(s);
-  }));
+  };
+  layout.forEach((col, c) => col.forEach((id) => show(id, boxes[c])));
+  for (const id of all) if (onMap(id)) show(id, mapLive.get(id));
   applyGridSizes(layout.map((col) => col.length));
-  requestAnimationFrame(() => { for (const id of ids) fitTerm(id); placeGutters(); });
+  requestAnimationFrame(() => { for (const id of all) fitTerm(id); placeGutters(); });
 
-  const offsets = Object.fromEntries(ids.map((id) => [id, terms.get(id).offset]));
-  const catchup = await api.session.visible(ids, offsets);
+  // What a terminal missed was laid out for the size it had then: draw that first, and only then fit it to its new place.
+  const offsets = Object.fromEntries(all.map((id) => [id, terms.get(id).offset]));
+  const catchup = await api.session.visible(all, offsets);
   for (const [id, c] of Object.entries(catchup)) {
     const t = terms.get(id);
     if (!t) continue;
+    if (t.behind && c.cols && (t.term.cols !== c.cols || t.term.rows !== c.rows)) t.term.resize(c.cols, c.rows);
+    if (c.cols) t.sized = true;
     if (c.reset) { t.term.reset(); t.offset = c.from; }
     writeData(id, c.data, c.from + c.data.length, true);
+    if (t.behind) t.term.write('', () => { t.behind = false; fitTerm(id); });
   }
-  if (!listBusy && activeId && terms.get(activeId)?.opened) terms.get(activeId).term.focus();
+  if (!listBusy && activeId && terms.get(activeId)?.opened && (!onMap(activeId) || mapTyping === activeId)) terms.get(activeId).term.focus();
 }
 
 function fitTerm(id) {
   const t = terms.get(id);
-  if (!t?.pane.parentNode) return;
-  try { t.fit.fit(); api.session.resize(id, t.term.cols, t.term.rows); } catch {}
+  if (!t?.pane.parentNode || t.behind) return;
+  if (onMap(id)) return fitLive(id);
+  offMap(t);
+  if (t.term.options.fontSize !== (settings.fontSize || 14)) t.term.options.fontSize = settings.fontSize || 14; // it was on the map
+  try { t.fit.fit(); t.sized = true; api.session.resize(id, t.term.cols, t.term.rows); } catch {}
 }
 new ResizeObserver(() => { for (const id of visibleIds()) fitTerm(id); placeGutters(); }).observe($('#main'));
 
@@ -743,6 +759,7 @@ function boardHead(b) {
   caret.onclick = (e) => { e.stopPropagation(); toggleCollapsed(b); };
   head.append(caret, el('span', 'bname', b.name));
   if (b.id !== boardId || b.collapsed) head.append(...boardBadges(b));
+  if (typeof todoBadge === 'function') head.append(...todoBadge(b)); // todos.js loads after this file
   const acts = el('span', 'acts');
   acts.append(btn('✎', () => renameBoard(b), 'Rename board'), btn('✕', () => deleteBoard(b), 'Delete board (its terminals move to the next board)'));
   head.append(el('span', 'count', String(b.ids.length)), acts);
@@ -774,6 +791,16 @@ function drawList() {
   }
   list.scrollTop = scroll;
 }
+// The profile an agent on this PC runs with. The default one is called "default" until it's given a name in Profiles.
+function profileChip(s) {
+  if (s.host === 'vps' || !['claude', 'codex'].includes(s.agent)) return [];
+  const p = profiles.find((x) => (s.profileDir ? x.dir === s.profileDir : x.isDefault && x.agent === s.agent));
+  if (!p) return [];
+  const c = el('span', 'chip', p.name === `${p.agent} (default)` ? 'default' : p.name);
+  c.style.background = p.color;
+  c.title = `Profile: ${p.name}${p.account ? ` (${p.account})` : ''}`;
+  return [c];
+}
 function drawItems(box, items) {
   for (const s of items) {
     const it = el('div', `item s-${s.status}${s.id === activeId ? ' active' : ''}${s.unread ? ' unread' : ''}`);
@@ -793,8 +820,7 @@ function drawItems(box, items) {
     acts.append(btn('✎', () => rename(s), 'Rename'), btn('✕', () => removeSession(s), 'Remove'));
     if (!top.childNodes.length) top.append(el('span', 'dot'), name, acts);
     const sub = el('div', 'sub');
-    const prof = profiles.find((p) => p.dir === s.profileDir);
-    if (prof && !prof.isDefault) { const c = el('span', 'chip', prof.name); c.style.background = prof.color; sub.append(c); }
+    sub.append(...profileChip(s));
     if (s.host === 'vps') { const c = el('span', 'chip', vpsName(s)); c.style.background = '#c678dd'; sub.append(c); }
     if (s.agent === 'codex') { const c = el('span', 'chip', 'codex'); c.style.background = '#56b6c2'; sub.append(c); }
     if (['powershell', 'cmd', 'bash'].includes(s.agent)) { const c = el('span', 'chip', { cmd: 'cmd', powershell: 'PS', bash: 'bash' }[s.agent]); c.style.background = '#8b949e'; sub.append(c); }
@@ -819,6 +845,7 @@ function drawItems(box, items) {
 }
 
 function select(id, rerender = true) {
+  mapTerm = true;
   const b = boardOf(id);
   if (b && showBoard(b.id)) rerender = true;
   activeId = id;
@@ -922,6 +949,8 @@ ${st.origin}` : 'This repo has no remote (origin).');
   if (s.running) item('■ Stop', () => api.session.stop(s.id));
   else item(isShell ? '▶ Start' : s.resumable ? '▶ Resume' : '▶ Start', () => startSession(s.id, !!s.resumable));
   item('✎ Rename', () => rename(s));
+  item('🗺 Manager and group', () => openPlace(s));
+  if (settings.layout === 'map') item('🔍 Zoom to its terminal', () => zoomToCard(s.id));
   if (!isShell && settings.autoName !== false) { // off: it keeps this name until you change it
     item(`${s.autoNamed ? '☑' : '☐'} Name automatically`, () => api.session.autoName(s.id, !s.autoNamed));
     m.lastChild.title = s.autoNamed ? 'Its name follows what it is working on. Click to keep the name it has now.' : 'Its name stays as it is. Click to have it follow what the session is working on.';
@@ -1009,7 +1038,8 @@ function showVps(list) {
   document.dispatchEvent(new Event('vpsstate')); // Settings shows it too, while it's open
 }
 api.onVpsState(showVps);
-const vpsHosts = () => settings.vpsList.filter((c) => c.kind !== 'windows'); // those that can hold sessions
+const vpsHosts = () => [...settings.vpsList].sort((a, b) => (a.kind === 'windows') - (b.kind === 'windows')); // Linux first: the first one is the default
+const linuxHosts = () => vpsHosts().filter((c) => c.kind !== 'windows');
 const vpsCfg = (id) => vpsHosts().find((c) => c.id === id) || vpsHosts()[0];
 // What to call a session's server: "VPS" while there's only one.
 const vpsName = (s) => (settings.vpsList.length > 1 && settings.vpsList.find((c) => c.id === s.vpsId)?.name) || 'VPS';
@@ -1093,7 +1123,7 @@ $('#btn-cancel-new').onclick = () => $('#dlg-new').close();
 // ----- VPS offload: which local repo gets copied, shown before anything happens -----
 let cwdTouched = false;   // the user typed a VPS folder: stop deriving it from the repo name
 let offloadInfo = null;   // result of api.git.inspect for the chosen local folder
-const vpsBase = (id = $('#form-new').vpsId.value) => (vpsCfg(id)?.baseDir || '/root/projects').replace(/(.)\/$/, '$1');
+const vpsBase = (id = $('#form-new').vpsId.value) => (vpsStates.find((v) => v.id === vpsCfg(id)?.id)?.base || vpsCfg(id)?.baseDir || '/root/projects').replace(/(.)\/$/, '$1');
 function localAgents() {
   return sessions.filter((s) => s.host === 'local' && !['powershell', 'cmd', 'bash'].includes(s.agent))
     .sort((a, b) => (b.lastActivity || 0) - (a.lastActivity || 0));
@@ -1313,11 +1343,11 @@ $('#form-new').addEventListener('submit', async (e) => {
   selectNew(r.id);
 });
 // A session just created: usually the list with it arrives a moment later and draws it.
-function selectNew(id) { if (sessions.some((s) => s.id === id)) select(id); else activeId = id; }
+function selectNew(id) { if (sessions.some((s) => s.id === id)) select(id); else { activeId = id; mapTerm = true; } }
 
 // ---------- shortcuts ----------
 function isAppShortcut(e) {
-  if (e.ctrlKey && e.shiftKey && ['N', 'G', 'J', 'L', 'V', 'T', 'I', 'U', 'B'].includes(e.key.toUpperCase())) return true;
+  if (e.ctrlKey && e.shiftKey && ['N', 'G', 'J', 'L', 'V', 'T', 'I', 'U', 'B', 'H', 'D'].includes(e.key.toUpperCase())) return true;
   if (e.ctrlKey && !e.shiftKey && /^[1-9]$/.test(e.key)) return true;
   if (e.ctrlKey && e.key === 'Tab') return true;
   if (e.ctrlKey && e.shiftKey && !e.altKey && ['PageUp', 'PageDown'].includes(e.key)) return true;
@@ -1334,6 +1364,8 @@ window.addEventListener('keydown', (e) => {
   else if (e.ctrlKey && e.shiftKey && k === 'I') openNotifPanel();
   else if (e.ctrlKey && e.shiftKey && k === 'U') jumpUnread();
   else if (e.ctrlKey && e.shiftKey && k === 'B') openBroadcast();
+  else if (e.ctrlKey && e.shiftKey && k === 'H') openHistory();
+  else if (e.ctrlKey && e.shiftKey && k === 'D') toggleTodos();
   else if (e.ctrlKey && e.shiftKey && k === 'L') toggleLayout();
   else if (e.ctrlKey && e.shiftKey && k === 'G') toggleGit();
   else if (e.ctrlKey && e.shiftKey && k === 'J') {           // next session that needs you
@@ -1348,9 +1380,11 @@ window.addEventListener('keydown', (e) => {
   }
 }, true);
 
-const toggleLayout = () => setLayout(settings.layout === 'grid' ? 'single' : 'grid');
+const LAYOUTS = ['single', 'grid', 'map'];
+const toggleLayout = () => setLayout(LAYOUTS[(LAYOUTS.indexOf(settings.layout) + 1) % LAYOUTS.length]);
 async function setLayout(layout) {
   settings = await api.settings.update({ layout });
+  mapTerm = false; // the map starts as an overview
   render();
 }
 $('#btn-new').onclick = () => openNew('local');
@@ -1388,9 +1422,9 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeNewMe
 const layoutMenu = $('#layoutmenu');
 const closeLayoutMenu = () => { layoutMenu.hidden = true; };
 $('#btn-layout').onclick = () => {
-  const cur = settings.layout === 'grid' ? 'grid' : 'single';
+  const cur = LAYOUTS.includes(settings.layout) ? settings.layout : 'single';
   layoutMenu.querySelectorAll('[data-layout]').forEach((b) => { b.querySelector('kbd').textContent = b.dataset.layout === cur ? '✓' : 'Ctrl+Shift+L'; });
-  $('#btn-reset-sizes').style.display = cur === 'grid' ? '' : 'none'; // single view has nothing to resize
+  $('#btn-reset-sizes').style.display = cur === 'grid' ? '' : 'none'; // nothing to resize in the others
   const box = $('#boardmenu');
   box.textContent = '';
   for (const b of boards) {
@@ -1428,6 +1462,7 @@ $('#btn-restart-all').onclick = async () => {
 // ---------- boot ----------
 (async () => {
   const init = await api.init();
+  if (document.readyState === 'loading') await new Promise((r) => document.addEventListener('DOMContentLoaded', r)); // the other scripts
   init0 = init;
   settings = init.settings; profiles = init.profiles;
   loadBoards(init.sessions);

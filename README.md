@@ -20,9 +20,12 @@ Run many Claude Code and Codex sessions side by side, on your PC and on a Linux 
 
 | Feature | What you get |
 |---|---|
-| 🖥️ **Many sessions, one window** | Single or grid view, plus boards to group sessions. Each one is the real CLI in a real terminal. |
+| 🖥️ **Many sessions, one window** | Single, grid or map view, plus boards to group sessions. Each one is the real CLI in a real terminal. |
+| 🗺️ **Map** | All boards on one canvas you can zoom and move around, as trees of who manages whom. It works that out from the messages between agents; drag a card onto another to change it. Click one to type in its terminal, or zoom in until the cards are the terminals. |
 | 🔔 **See who needs you** | Every session shows if it's working, done, stuck on an error or waiting for you. Get notified, or jump to it with a shortcut. |
+| ☑️ **To-do list** | Agents post what they need from you, with steps, pictures, files and buttons to choose from. Each board has its own list, and your answer goes back to the agent. |
 | 🔄 **Sessions keep running** | Close the window and your agents carry on. Open it again and they're still there. |
+| 🕘 **History** | Every session you close is listed with its name and resume command. Reopen it with one click. |
 | ☁️ **VPS sessions** | Run agents on one or more servers over plain ssh. They keep going while your PC sleeps. |
 | 🤝 **Agents that work together** | They can message and start each other, and get a note when two of them edit the same file. |
 | 🌿 **Git built in** | Changes, commits and GitHub in a side panel, and an optional worktree for each session. |
@@ -68,7 +71,7 @@ The VPS needs `tmux`, `git`, `node`, and Claude Code or Codex. In **Settings > V
 
 You can add several. Each gets a name, and you pick one when you start a session. The first in the list is the default.
 
-A **Windows** server can be added too (set its type to Windows). Sessions can't run on it, but agents on your PC know about it and can run commands and copy files there over SSH.
+A **Windows** server can be added too (set its type to Windows). Claude sessions and PowerShell terminals run on it and survive disconnects, and agents on your PC can run commands and copy files there over SSH. It needs Git for Windows, PowerShell 7, Claude Code and [psmux](https://github.com/psmux/psmux) (in `%LOCALAPPDATA%\Programs\psmux`), and an SSH key. Agents there have all the rights of the account you sign in with. Codex, the GitHub login and team hubs are Linux only.
 
 Local agent sessions can then use your servers through the `atvps` command (`atvps --on NAME ...` for one that isn't the default). You can turn that off in Settings.
 
@@ -82,10 +85,12 @@ To copy text from a VPS session, drag over it: it goes to your PC's clipboard.
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> | New PowerShell terminal |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>J</kbd> | Next session that needs you |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd> | Next unread session |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> | Single / grid view |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> | Single / grid / map view |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> | Broadcast a message to several sessions |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> | Git panel |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>I</kbd> | Notifications |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> | History of closed sessions |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> | To-do list |
 | <kbd>Ctrl</kbd>+<kbd>1</kbd> to <kbd>9</kbd>, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> | Switch session |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>PageUp</kbd> / <kbd>PageDown</kbd> | Switch board |
 
@@ -93,7 +98,7 @@ To copy text from a VPS session, drag over it: it goes to your PC's clipboard.
 
 - **Agents can message and start other agents**, which uses your Claude or Codex plan. A message waits while the receiving session is asking you something, so it can't answer a permission prompt for you.
 - **Automatic session names** use small Claude Haiku calls. You can turn this off in Settings.
-- **Your data stays in `%APPDATA%\aseat`:** settings, session list, logs, and a history of messages between agents. Saved GitHub and VPS logins are encrypted with Windows.
+- **Your data stays in `%APPDATA%\aseat`:** settings, open and closed sessions, to-dos with copies of their files, logs, and a history of messages between agents. Saved GitHub and VPS logins are encrypted with Windows.
 - **Teams share summaries only:** session name, task line, repo, branch and the paths of edited files. The task line is the start of your latest prompt. Teammates' agents can't type into your sessions unless you allow it.
 - **GitHub sign-in** goes through the `aseat-terminal` GitHub App, and you choose which repos it can use. To use your own app, change `src/main/github-app.json`.
 

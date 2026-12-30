@@ -51,6 +51,7 @@ class Flow extends EventEmitter {
       if (!s || this.lastReply.get(key) === s) return;
       this.lastReply.set(key, s);
     }
+    if (this._links && k !== 'close') { const key = `${a.id}>${b.id}`; this._links[key] = (this._links[key] || 0) + 1; }
     this._add({ t: Date.now(), k, from: a, to: b, text: s.length > MAX_TEXT ? s.slice(0, MAX_TEXT) + '…' : s });
   }
 
@@ -79,7 +80,16 @@ class Flow extends EventEmitter {
     return out;
   }
 
-  clear() { for (const f of this._files()) fs.unlinkSync(f); this.lastReply.clear(); this.lastStatus.clear(); }
+  // How many messages went each way between sessions: { "from>to": n }, for the Map layout.
+  links() {
+    if (!this._links) {
+      this._links = {};
+      for (const e of this.load()) if (e.from && e.to && e.k !== 'close') { const key = `${e.from.id}>${e.to.id}`; this._links[key] = (this._links[key] || 0) + 1; }
+    }
+    return this._links;
+  }
+
+  clear() { this._links = null; for (const f of this._files()) fs.unlinkSync(f); this.lastReply.clear(); this.lastStatus.clear(); }
 }
 
 module.exports = { Flow, USER, teamNode };

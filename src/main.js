@@ -5,7 +5,7 @@ const path = require('path');
 const { Store } = require('./main/store');
 const { Hooks } = require('./main/hooks');
 const { Profiles } = require('./main/profiles');
-const { VpsPool } = require('./main/vps');
+const { VpsPool, bashPath } = require('./main/vps');
 const { SessionManager } = require('./main/sessions');
 const { CodexUsage } = require('./main/codex-usage');
 const { Extensions } = require('./main/extensions');
@@ -23,6 +23,8 @@ const replies = require('./main/replies');
 const { Spawner } = require('./main/spawn');
 const { PtyClient } = require('./main/ptyclient');
 const { Namer } = require('./main/namer');
+const { History } = require('./main/history');
+const { Todos } = require('./main/todos');
 const { Flow, USER, teamNode } = require('./main/flow');
 const { Team, normRepo, decode: decodeInvite } = require('./main/team');
 
@@ -50,6 +52,18 @@ const flow = new Flow(dataDir, sessions); // who messages whom, for the Flow boa
 flow.vpsLabel = (r) => vps.label(r);
 const codexUsage = new CodexUsage(sessions, profiles);
 const namer = new Namer({ store, sessions, hooks, vps, profiles, codexUsage, dir: dataDir }); // names sessions after their work
+const history = new History({ dir: dataDir, sessions, vps, profiles }); // closed sessions, to resume later
+sessions.on('closed', (rec, task) => history.add(rec, task));
+history.on('changed', () => send('history'));
+const todos = new Todos({ dir: dataDir, sessions, vps, boards: () => store.data.settings.boards, tell: (sid, text) => { // what agents need from the user
+  const rec = sessions.get(sid);
+  if (!rec || SHELLS.includes(rec.agent) || !sessions.rt.get(sid)?.proc) return false; // a shell would run it
+  flow.message('user', USER, sid, text);
+  sessions.typeAndSubmit(sid, oneLine(text));
+  return true;
+} });
+todos.on('changed', (list) => send('todos', list));
+todos.on('added', (t) => { if (t.sid) alertTodo(t); });
 const ext = new Extensions(profiles);
 const git = new Git(vps, github);
 const files = new Files({ vps, trash: (p) => shell.trashItem(p) });
@@ -162,6 +176,9 @@ function ctlName(fromId, { name, auto }, reply) {
 }
 hooks.on('ctl-name', (fromId, p, reply) => ctlName(fromId, p, reply));
 hooks.on('vps-ctl-name', (fromId, p, vid) => ctlName(fromId, p, (r) => vps.get(vid).reply(p.nonce, r).catch(() => {})));
+const ctlTodo = (id, p, reply) => todos.ctl(id, p).then(reply, (e) => reply({ ok: false, error: e.message }));
+hooks.on('ctl-todo', ctlTodo);
+hooks.on('vps-ctl-todo', (id, p, vid) => ctlTodo(id, p, (r) => vps.get(vid).reply(p.nonce, r).catch(() => {})));
 hooks.on('ctl-note', (fromId, p, reply) => teamNote(fromId, p, reply));
 hooks.on('ctl-reply', (fromId, p, reply) => ctlReply(fromId, p, reply));
 hooks.on('vps-ctl-reply', (fromId, p, vid) => ctlReply(fromId, p, (r) => vps.get(vid).reply(p.nonce, r).catch(() => {})));
@@ -366,6 +383,21 @@ sessions.on('status', (id, status, prev, detail, quiet) => {
   }
 });
 
+// A new to-do from an agent: in the notifications, and an alert like "needs you" (a notice: like "done").
+function alertTodo(t) {
+  const st = store.data.settings, alerts = st.alerts || 'all', rec = sessions.get(t.sid);
+  notifs.unshift({ n: Date.now() + Math.random(), sid: t.sid, todo: t.id, name: rec?.name || t.name, status: t.notice ? 'notice' : 'todo', detail: t.title, at: Date.now(), read: false });
+  notifs.length = Math.min(notifs.length, 150);
+  store.save(); send('notifs', notifs);
+  if (alerts === 'off' || (t.notice && alerts === 'needs')) return;
+  if (st.flash !== false && !win?.isFocused()) win?.flashFrame(true);
+  if (st.chime !== false) send('ui:chime', t.notice ? 'done' : 'needs');
+  if (st.notify === false || win?.isFocused() || !Notification.isSupported()) return;
+  const n = new Notification({ title: `${t.notice ? 'Notice' : t.urgent ? '🟠 Urgent to-do' : '☑ To-do'} from ${rec?.name || t.name}`, body: t.title, silent: true });
+  n.on('click', () => { win.show(); win.focus(); send('ui:openTodo', t.id); });
+  n.show();
+}
+
 // settings.keepAwake: no idle sleep while a local agent is working (the screen can still turn off).
 // VPS agents don't count: they keep running without this PC. While Codex's hooks aren't trusted it
 // never reports "working", so recent terminal output (it animates while working) stands in for it.
@@ -423,7 +455,8 @@ const h = (ch, fn) => ipcMain.handle(ch, (_e, ...a) => fn(...a));
 
 h('app:init', () => (vpsPerf.stop(), { sessions: sessions.list(), settings: store.data.settings, profiles: profiles.list(), vps: vps.states(), home: require('os').homedir() }));
 
-h('session:create', async (opts) => {
+h('session:create', createSession);
+async function createSession(opts) {
   if (opts.host === 'local') {
     clearExeCache(); // pick up tools installed since the app started
     if (!resolveExe(opts.agent)) return { ok: false, error: `${opts.agent} is not installed (not found on PATH).` +
@@ -440,12 +473,14 @@ h('session:create', async (opts) => {
   const server = opts.host === 'vps' ? (opts.vpsId ? vps.get(opts.vpsId) : vps.main()) : null;
   if (opts.host === 'vps') {
     if (!server?.enabled()) return { ok: false, error: 'No Linux VPS is set up. Add one in Settings.' };
-    if (server.windows()) return { ok: false, error: `Sessions can't run on "${server.name}": it's a Windows server` };
+    if (server.windows()) opts.cwd = bashPath(opts.cwd || '');
     opts.vpsId = server.id;
     if (server.state !== 'ok') {
       const c = await server.check();
       if (!c.ok) return { ok: false, error: `VPS not reachable: ${c.error || c.state}` };
     }
+    const cant = server.cant(opts.agent);
+    if (cant) return { ok: false, error: cant };
     server.startTail();
   }
   if (server && opts.offloadFrom) {
@@ -456,8 +491,32 @@ h('session:create', async (opts) => {
   const rec = sessions.create(opts);
   refreshGit(); // learn the repo before the agent's SessionStart hook asks for team context
   return { ok: true, id: rec.id };
+}
+h('session:start', (id, cols, rows, resume) => {
+  const rec = sessions.get(id), rt = sessions.rt.get(id);
+  // "Start fresh" leaves the old conversation behind: keep it in the history.
+  if (rec && !resume && !rt?.proc && !rt?.starting && sessions.canResume(rec)) history.add(rec, rt?.task);
+  return sessions.start(id, cols, rows, { resume });
 });
-h('session:start', (id, cols, rows, resume) => sessions.start(id, cols, rows, { resume }));
+const todoOp = (ch, fn) => h(`todos:${ch}`, async (...a) => { try { return { ok: true, ...(await fn(...a)) }; } catch (e) { return { ok: false, error: e.message }; } });
+h('todos:list', () => todos.list());
+todoOp('add', async (p) => { await todos.add(null, { title: p.title, boardId: p.boardId }); });
+todoOp('answer', (id, a) => todos.answer(id, a));
+todoOp('check', (id, i, on) => todos.check(id, i, on));
+todoOp('reopen', (id) => todos.reopen(id));
+todoOp('remove', (id) => todos.remove(id));
+todoOp('clearDone', (ids) => todos.clearDone(ids));
+todoOp('file', async (id, i) => { const { file, open } = todos.fileOf(id, i); if (!open) return shell.showItemInFolder(file); const err = await shell.openPath(file); if (err) throw new Error(err); });
+h('history:list', () => history.list());
+h('history:remove', (id) => history.remove(id));
+h('history:clear', () => history.clear());
+h('history:open', async (id) => {
+  const e = history.get(id);
+  if (!e) return { ok: false, error: 'It is no longer in the history.' };
+  const open = history.openAs(e);
+  if (open) return { ok: true, id: open.id };
+  try { const r = await createSession(await history.reopen(e)); if (r.ok) todos.adopt(id.split('-')[0], r.id); return r; } catch (err) { return { ok: false, error: err.message }; }
+});
 h('session:stop', (id) => sessions.stop(id));
 h('session:restartAll', () => sessions.restartAll());
 // { ok, error }: the session is always removed; error says why its worktree wasn't.
@@ -529,6 +588,7 @@ h('dialog:folder', async (start) => {
 });
 flow.on('event', (ev) => send('flow:event', ev));
 h('flow:load', () => flow.load());
+h('flow:links', () => flow.links());
 h('flow:clear', () => flow.clear());
 h('health:check', () => healthCheck());
 h('usage:limits', () => limitsByProfile);

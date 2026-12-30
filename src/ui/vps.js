@@ -56,24 +56,26 @@ function openVpsPage() {
   const top = el('div', 'vp-top'), info = el('span', 'sub grow', '');
   const again = btn('↻ Reconnect', () => begin(true));
   const pick = el('select'); // which server, when there are several
-  for (const c of vpsHosts()) pick.append(Object.assign(el('option', '', c.name), { value: c.id }));
-  if (vpsHosts().length) pick.value = vpsCfg(sessions.find((s) => s.id === activeId)?.vpsId).id;
-  pick.hidden = vpsHosts().length < 2;
+  for (const c of settings.vpsList) pick.append(Object.assign(el('option', '', c.name), { value: c.id }));
+  const mine = sessions.find((s) => s.id === activeId)?.vpsId;
+  if (settings.vpsList.length) pick.value = (settings.vpsList.find((c) => c.id === mine) || vpsHosts()[0] || settings.vpsList[0]).id;
+  pick.hidden = settings.vpsList.length < 2;
   pick.onchange = () => { main.hidden = true; info.textContent = ''; begin(); };
   top.append(pick, info, again, btn('Settings', () => { b.closest('dialog').close(); openSettings(); }));
   const msg = note('');
   const main = el('div'); main.hidden = true;
   b.append(top, msg, main);
 
-  const cpu = vpTile('CPU'), mem = vpTile('Memory', true), disk = vpTile('Disk', true), net = vpTile('Network');
+  const cpu = vpTile('CPU'), mem = vpTile('Memory', true), disk = vpTile('Disk', true), net = vpTile('Network'), gpu = vpTile('GPU');
   const cpuG = vpGraph([{ cls: 'a', value: (s) => s.cpu }], 100, (s) => vpPct(s.cpu));
   const memG = vpGraph([{ cls: 'a', value: (s) => (s.mem.used / s.mem.total) * 100 }], 100, (s) => vpBytes(s.mem.used));
+  const gpuG = vpGraph([{ cls: 'a', value: (s) => s.gpu?.busy || 0 }], 100, (s) => vpPct(s.gpu?.busy || 0));
   const netG = vpGraph([{ cls: 'a', value: (s) => s.net.down }, { cls: 'b', value: (s) => s.net.up }], null, (s) => `↓ ${vpBytes(s.net.down, '/s')}  ↑ ${vpBytes(s.net.up, '/s')}`);
-  cpu.box.append(cpuG.box); mem.box.append(memG.box); net.box.append(netG.box);
+  cpu.box.append(cpuG.box); mem.box.append(memG.box); net.box.append(netG.box); gpu.box.append(gpuG.box);
   const down = el('span', '', '–'), up = el('span', '', '–');
   net.value.textContent = ''; net.value.classList.add('two');
   for (const [cls, name, v] of [['a', 'In', down], ['b', 'Out', up]]) { const r = el('div'); r.append(el('i', `vp-key ${cls}`), el('span', 'sub', name), v); net.value.append(r); }
-  const tiles = el('div', 'vp-tiles'); tiles.append(cpu.box, mem.box, disk.box, net.box);
+  const tiles = el('div', 'vp-tiles'); tiles.append(cpu.box, mem.box, gpu.box, disk.box, net.box);
   const table = el('table', 'vp-table'), body = el('tbody'), hr = el('tr');
   for (const [k, name, title] of [[null, 'What\'s using it'], ['cpu', 'CPU', 'Share of the whole server'], ['mem', 'Memory', 'Memory that programs share is counted for each of them']]) {
     const th = el('th'); if (title) th.title = title;
@@ -108,19 +110,21 @@ function openVpsPage() {
     msg.hidden = true; main.hidden = false; main.classList.remove('stale');
     hist.push(p); if (hist.length > VP_POINTS) hist.shift();
     info.textContent = [p.host, p.os, `up ${until(Date.now() + p.uptime * 1000)}`].filter(Boolean).join(' · ');
-    cpu.set(vpPct(p.cpu), `${p.cores} core${p.cores === 1 ? '' : 's'} · load ${p.load.map((n) => n.toFixed(1)).join(', ')}`, p.cpu);
-    cpu.sub.title = 'Load: programs running or waiting to run, averaged over 1, 5 and 15 minutes. More than the number of cores means they are waiting.';
+    cpu.set(vpPct(p.cpu), `${p.cores} core${p.cores === 1 ? '' : 's'} · ${p.load ? `load ${p.load.map((n) => n.toFixed(1)).join(', ')}` : `${p.processes} processes`}`, p.cpu);
+    if (p.load) cpu.sub.title = 'Load: programs running or waiting to run, averaged over 1, 5 and 15 minutes. More than the number of cores means they are waiting.';
     const mp = (p.mem.used / p.mem.total) * 100;
-    mem.set(vpPct(mp), `${vpBytes(p.mem.used)} of ${vpBytes(p.mem.total)}${p.swap.total ? ` · swap ${vpBytes(p.swap.used)}` : ''}`, mp);
+    mem.set(vpPct(mp), `${vpBytes(p.mem.used)} of ${vpBytes(p.mem.total)}${p.swap.total ? ` · ${p.load ? 'swap' : 'page file'} ${vpBytes(p.swap.used)}` : ''}`, mp);
     if (p.disk) { const dp = (p.disk.used / p.disk.total) * 100; disk.set(vpPct(dp), `${vpBytes(p.disk.free)} free of ${vpBytes(p.disk.total)}`, dp); }
     down.textContent = vpBytes(p.net.down, '/s'); up.textContent = vpBytes(p.net.up, '/s');
+    gpu.box.hidden = !p.gpu;
+    if (p.gpu) { gpu.set(vpPct(p.gpu.busy), `${p.gpu.name} · ${vpBytes(p.gpu.mem)} used`, p.gpu.busy); gpuG.draw(hist); }
     cpuG.draw(hist); memG.draw(hist); netG.draw(hist);
     rows(p);
   }
   function begin(check) {
-    const off = !vpsHosts().length;
+    const off = !settings.vpsList.length;
     again.hidden = off; msg.hidden = false; msg.className = 'note';
-    msg.textContent = off ? 'No Linux VPS is set up yet. Add one in Settings.' : 'Connecting…';
+    msg.textContent = off ? 'No VPS is set up yet. Add one in Settings.' : 'Connecting…';
     if (off) return;
     hist = [];
     if (check) api.vps.poll({ id: pick.value, force: true }); // also refreshes the status in the sidebar
