@@ -520,7 +520,8 @@ async function render() {
     if (!t.pane.parentNode) t.behind = true; // it missed what was printed meanwhile
     if (box !== t.pane.parentNode || box.classList.contains('grid-col')) box.appendChild(t.pane); // appending in order also keeps each column in order
     if (!t.opened) { t.term.open(t.box); t.opened = true; }
-    if (!t.webgl) addWebgl(t);
+    if (onMap(id)) dropWebgl(t); // it rounds letters to whole pixels, so they wouldn't fill the card
+    else if (!t.webgl) addWebgl(t);
     updatePane(s);
   };
   layout.forEach((col, c) => col.forEach((id) => show(id, boxes[c])));
@@ -547,6 +548,7 @@ function fitTerm(id) {
   const t = terms.get(id);
   if (!t?.pane.parentNode || t.behind) return;
   if (onMap(id)) return fitLive(id);
+  offMap(t);
   if (t.term.options.fontSize !== (settings.fontSize || 14)) t.term.options.fontSize = settings.fontSize || 14; // it was on the map
   try { t.fit.fit(); t.sized = true; api.session.resize(id, t.term.cols, t.term.rows); } catch {}
 }

@@ -378,7 +378,7 @@ dialog.flow-dlg[open] { display: flex; flex-direction: column; }
 .live-box[hidden] { display: none; }
 .live-box .pane { height: 100%; border-radius: 8px; background: #0c0c0c; user-select: text; }
 .live-box .pane-title { display: block; flex: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.live-box .term { display: flex; justify-content: center; } .live-box .xterm { flex: none; }
+.live-box .term { display: flex; justify-content: center; align-items: flex-start; overflow: hidden; } .live-box .xterm { flex: none; }
 .live-box:has(.s-working) { box-shadow: 0 0 0 1.5px #4ea1ff, 0 0 26px #4ea1ff66; }
 .live-box:has(.s-needs) { box-shadow: 0 0 30px #f0883e88; }
 .live-box.typing { box-shadow: 0 0 0 2px #ddd; } .live-box.typing .term, .live-box.typing .overlay { pointer-events: auto; }

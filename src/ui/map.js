@@ -164,14 +164,47 @@ function fitLive(id) {
   const t = terms.get(id), box = mapLive.get(id);
   if (!t?.opened || !box?.isConnected || box.hidden) return;
   if (!t.sized) { t.sized = true; t.term.resize(LIVE.cols, LIVE.rows); api.session.resize(id, LIVE.cols, LIVE.rows); } // never shown anywhere yet
-  const { cols, rows } = t.term;
-  let size = Math.ceil(Math.min(box.offsetWidth / cols / 0.57, box.offsetHeight / rows / 1.1) * 2) / 2;
-  for (; size > 2; size -= 0.5) {
-    if (t.term.options.fontSize !== size) t.term.options.fontSize = size;
-    const d = t.fit.proposeDimensions();
-    if (!d || (d.cols >= cols && d.rows >= rows)) break;
+  // Letters as large as the card's width allows. The terminal keeps its size: resizing would make the agent redraw.
+  const cell = () => t.term._core?._renderService?.dimensions?.css?.cell;
+  const width = t.box.clientWidth - 16; // room for the padding and the scrollbar
+  for (let i = 0; i < 3 && cell()?.width; i++) {
+    const size = Math.max(2, Math.floor((t.term.options.fontSize * width / (cell().width * t.term.cols)) * 100) / 100);
+    if (Math.abs(size - t.term.options.fontSize) < 0.02) break;
+    t.term.options.fontSize = size;
   }
+  if (!t.follows) t.follows = t.term.onRender(() => showLatest(id));
+  showLatest(id);
 }
+// A terminal that is taller than its card shows its last lines with something on them. t.pan: how far you scrolled up from there.
+function showLatest(id) {
+  const t = terms.get(id), cell = t?.term._core?._renderService?.dimensions?.css?.cell;
+  if (!cell?.height || !onMap(id)) return;
+  const { rows, cols, element, buffer: { active: b } } = t.term;
+  let last = rows - 1;
+  while (last > b.cursorY && !b.getLine(b.viewportY + last)?.translateToString(true).trim()) last--;
+  const room = t.box.clientHeight - 8, fits = Math.max(1, Math.floor(room / cell.height));
+  t.above = Math.max(0, last + 1 - fits); // lines hidden above the card
+  t.pan = Math.min(t.pan || 0, t.above);
+  // Lines are never cut in half: what is left over goes above the first one, and the lines before it are hidden.
+  const top = (t.above - t.pan) * cell.height, spare = t.above ? Math.max(0, room - fits * cell.height) : 0;
+  const st = { width: `${Math.ceil(cell.width * cols)}px`, height: `${Math.ceil(cell.height * rows)}px`, transform: `translateY(${spare - top}px)`, clipPath: top ? `inset(${top}px 0 0 0)` : 'none' };
+  for (const k in st) if (element.style[k] !== st[k]) element.style[k] = st[k];
+}
+// Back in the grid: undo the above.
+function offMap(t) {
+  if (!t.follows) return;
+  t.follows.dispose(); t.follows = null; t.pan = 0;
+  Object.assign(t.term.element.style, { width: '', height: '', transform: '', clipPath: '' });
+}
+// The wheel over the terminal you type in: first to its lines above the card, then its own scrolling. True if used here.
+function panLive(e) {
+  const t = terms.get(mapTyping), up = e.deltaY < 0;
+  if (!t || (up ? (t.pan || 0) >= (t.above || 0) : !t.pan)) return false;
+  t.pan = Math.max(0, Math.min(t.above, t.pan + (up ? 3 : -3)));
+  showLatest(mapTyping);
+  return true;
+}
+liveLayer.addEventListener('keydown', () => { const t = terms.get(mapTyping); if (t?.pan) { t.pan = 0; showLatest(mapTyping); } }, true);
 function typeOnCard(id) {
   const b = boardOf(id);
   if (b) showBoard(b.id);
@@ -230,7 +263,7 @@ function revealCard(id) {
 }
 mapEl.addEventListener('wheel', (e) => {
   if (!mapView || e.target.closest('#map-tools')) return;
-  if (e.target.closest('.live-box.typing') && !e.ctrlKey) return; // scrolls that terminal
+  if (e.target.closest('.live-box.typing') && !e.ctrlKey) { if (panLive(e)) { e.preventDefault(); e.stopPropagation(); } return; } // scrolls that terminal
   e.preventDefault(); e.stopPropagation();
   const r = mapEl.getBoundingClientRect(), step = e.deltaMode ? 30 : 1;
   if (e.shiftKey) { mapAuto = false; mapView.x -= (e.deltaX || e.deltaY) * step; return applyView(); }
