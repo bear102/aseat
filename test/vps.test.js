@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { migrate } = require('../src/main/store');
-const { VpsPool } = require('../src/main/vps');
+const { VpsPool, bashPath, winPath } = require('../src/main/vps');
 const { Hooks } = require('../src/main/hooks');
 const { Spawner } = require('../src/main/spawn');
 const { Shells } = require('../src/main/shells');
@@ -81,7 +81,7 @@ test('spawn: --vps picks the server, and a VPS session stays on its own', async 
   sh._access(recs[1], { host: 'vps', vpsId: 'vb' });
 });
 
-test('a Windows server is only for agents: no sessions, no GitHub login, never the default', async () => {
+test('a Windows server: Claude but not Codex, no GitHub login, never the default', async () => {
   const { p, store, log } = pool([{ ...B, id: 'vw', name: 'win pc', kind: 'windows' }, A]);
   store.data.sessions.push({ id: 's', host: 'vps', vpsId: 'vps' });
   assert.equal(p.main().id, 'vps');
@@ -89,7 +89,10 @@ test('a Windows server is only for agents: no sessions, no GitHub login, never t
   assert.equal(p.save({ ...B, id: 'vw', name: 'win pc', kind: 'windows', auth: 'password' }).changed, false); // stays on its key
   const pc = { id: 'pc', name: 'pc', agent: 'claude', host: 'local', cwd: 'C:\\' };
   const sp = new Spawner({ store, vps: p, sessions: { on() {}, get: () => pc, records: () => [pc], rt: new Map() } });
-  assert.match((await sp.spawn('pc', { vps: 'win pc' })).error, /can't run there.*atvps --on "win pc"/);
+  const win = p.get('vw'); win.state = 'ok'; win.missing = ['PowerShell 7'];
+  assert.match((await sp.spawn('pc', { vps: 'win pc' })).error, /"win pc" still needs: PowerShell 7/);
+  assert.match((await sp.spawn('pc', { vps: 'win pc', agent: 'codex' })).error, /Codex doesn't run on Windows/);
+  win.missing = []; assert.equal(win.cant('claude'), null); assert.equal(p.get('vps').cant('codex'), null);
   store.data.settings.githubVps = true; store.data.github = { enc: 'x' };
   const g = new Github({ store, vps: p, crypt: {}, dir: os.tmpdir(), appConfig: {} });
   p.get('vps').state = 'ok'; g.token = async () => ({ access: 'tok', expiresAt: Date.now() + 1e6 });
@@ -144,4 +147,22 @@ test('atvps --on picks the server; the prompt only mentions it when there are se
   assert.match(m._instructions({ host: 'local' }, env2), /Render box/);
   assert.deepEqual(env2, { AT_VPS_HOST: 'root@a', AT_VPS_KEY: '', AT_VPS_BASE: '/root/projects', AT_VPS_1: env.AT_VPS_1, AT_VPS_2: env.AT_VPS_2 });
   assert.doesNotMatch(vpsPrompt([A]), /--on/); assert.match(vpsPrompt([A, B]), /--on "Render box"/);
+});
+
+test('a Windows server: commands go through bash, paths both ways', async () => {
+  const { p } = pool([{ ...B, id: 'vw', name: 'win pc', kind: 'windows' }, A]), w = p.get('vw');
+  const script = (l) => { const m = /echo (\S+) \| base64 -d( \| gzip -d)?\)"$/.exec(l), b = Buffer.from(m[1], 'base64'); return String(m[2] ? require('zlib').gunzipSync(b) : b); };
+  assert.match(script(w.shell(`echo 'a "b" %PATH%'`)), /\necho 'a "b" %PATH%'\n$/);
+  const long = 'echo ' + 'x y '.repeat(5000); assert.ok(w.shell(long).length < 8000); assert.ok(script(w.shell(long)).includes(long));
+  assert.equal(p.get('vps').shell('ls'), 'ls');
+  assert.equal(bashPath('C:\\Users\\me\\a b'), '/c/Users/me/a b'); assert.equal(winPath('/c/Users/me'), 'C:/Users/me'); assert.equal(winPath('/c'), 'C:/');
+  w.home = 'C:/Users/me';
+  assert.equal(p.save({ ...B, id: 'vw', name: 'win pc', kind: 'windows', baseDir: 'D:\\work\\' }).ok, true); assert.equal(w.base(), '/d/work');
+  let sent; w.run = async (_c, o) => { sent = o.input; return { code: 0 }; };
+  const line = await w.winLaunch({ id: 'ab', cwd: '/c/My Work' }, { exe: 'claude', args: ['--x', "it's \u2019 $HOME"], env: { AT_REMOTE: '1' }, task: 'hi' });
+  assert.match(line, /new-session -A -s at-ab -c "C:\/My Work" "pwsh .*-Command \. \$HOME\/\.aseat\/ab\.ps1"/);
+  assert.ok(sent.includes("$a = @('--x', 'it''s \u2019\u2019 $HOME')")); assert.match(sent, /ab\.task/);
+  const paths = new Paths({ vps: p }), rec = { host: 'vps', vpsId: 'vw', cwd: '/c/w' };
+  assert.equal(paths.resolve(rec, 'C:\\w\\out\\a.png').path, '/c/w/out/a.png');
+  assert.equal(paths.resolve(rec, 'src\\a.js').path, '/c/w/src/a.js'); assert.equal(paths.resolve(rec, 'src/a.js').path, '/c/w/src/a.js');
 });

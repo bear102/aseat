@@ -1,9 +1,10 @@
 // VPS access over plain ssh (uses your ssh config).
 // Nothing to install on the server except tmux (and claude/codex).
-// A server with kind 'windows' can't hold sessions (no tmux): agents on this PC just know about it and use it
-// over ssh with atvps.
+// A server with kind 'windows' runs the same commands through Git for Windows' bash (shell() below), with psmux as
+// its tmux. Paths there are written the bash way, /c/Users/me; winPath() turns them into C:/Users/me for programs.
 const { EventEmitter } = require('events');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -14,10 +15,18 @@ const BIN_DIR = path.join(__dirname, '..', '..', 'bin').replace('app.asar', 'app
 
 const BASE = '/root/projects';
 // Asked of a Windows server. As base64, so neither cmd nor PowerShell (whichever is its login shell) touches the quotes.
-const WIN_CHECK = `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(`
+const winCommand = (script) => `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(script).toString('base64')}'))))"`;
+const GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
+const winPath = (p) => String(p).replace(/^\/([a-z])(?=\/|$)/i, (m, d) => `${d.toUpperCase()}:`).replace(/^([A-Z]:)$/, '$1/');
+const bashPath = (p) => String(p).replace(/\\/g, '/').replace(/^([a-z]):(?=\/|$)/i, (m, d) => `/${d.toLowerCase()}`);
+// What sessions on a Windows server need: name -> what to install.
+const WIN_NEEDS = { bash: 'Git for Windows', psmux: 'psmux (in %LOCALAPPDATA%\\Programs\\psmux)', pwsh: 'PowerShell 7', claude: 'Claude Code' };
+const WIN_CHECK = winCommand(`
+$env:Path = "$env:USERPROFILE\\.local\\bin;$env:LOCALAPPDATA\\Programs\\psmux;$env:Path"
 "home=$env:USERPROFILE"; "system=$([Environment]::OSVersion.VersionString)"; "cpus=$env:NUMBER_OF_PROCESSORS"
-foreach ($c in "git", "node", "python", "claude", "codex") { "$c=" + $(if (Get-Command $c -ErrorAction SilentlyContinue) { "ok" } else { "missing" }) }
-exit 0`).toString('base64')}'))))"`;
+"bash=" + $(if (Test-Path "${GIT_BASH}") { "ok" } else { "missing" })
+foreach ($c in "git", "node", "python", "claude", "codex", "psmux", "pwsh") { "$c=" + $(if (Get-Command $c -ErrorAction SilentlyContinue) { "ok" } else { "missing" }) }
+exit 0`);
 
 // One server. Its settings are an entry in settings.vpsList, looked up by id each time.
 class Vps {
@@ -37,7 +46,15 @@ class Vps {
   host() { return this.cfg().host || ''; }
   enabled() { return !!this.cfg().host; }
   windows() { return this.cfg().kind === 'windows'; }
-  base() { return this.cfg().baseDir || BASE; }
+  base() { const b = this.cfg().baseDir; return this.windows() ? (/^\/[a-z]\//.test(b || '') ? b : `${bashPath(this.home || 'C:/Users/Public')}/projects`) : b || BASE; }
+  // A bash command as this server's login shell takes it. Windows: as base64, since cmd would mangle the quotes.
+  shell(cmd) {
+    if (!this.windows()) return cmd;
+    const script = `PATH="$HOME/.local/bin:$HOME/AppData/Local/Programs/psmux:$PATH"\n${cmd}\n`;
+    const line = (b64, how) => `"${GIT_BASH}" -c "source <(echo ${b64} | ${how})"`;
+    const plain = line(Buffer.from(script).toString('base64'), 'base64 -d');
+    return plain.length < 8000 ? plain : line(zlib.gzipSync(script).toString('base64'), 'base64 -d | gzip -d'); // cmd takes 8191 characters
+  }
   _ssh() { return resolveExe('ssh') || 'ssh'; }
 
   // ssh options + host. Optional key file (cfg.key) so no ~/.ssh/config entry is needed.
@@ -62,11 +79,11 @@ class Vps {
       AT_VPS_PW: pw, AT_NODE: process.execPath, ELECTRON_RUN_AS_NODE: '1' };
   }
 
-  // Run a command on the VPS. Resolves { code, stdout, stderr }.
-  run(cmd, { input, timeout = 20000 } = {}) {
+  // Run a bash command on the VPS. Resolves { code, stdout, stderr }. raw: for the login shell as it is.
+  run(cmd, { input, timeout = 20000, raw = false } = {}) {
     if (!this.enabled()) return Promise.resolve({ code: 255, stdout: '', stderr: 'this VPS is not in Settings any more' });
     return new Promise((resolve) => {
-      const p = spawn(this._ssh(), [...this.batchArgs(), ...this.sshArgs(), cmd], { windowsHide: true, env: this.sshEnv() });
+      const p = spawn(this._ssh(), [...this.batchArgs(), ...this.sshArgs(), raw ? cmd : this.shell(cmd)], { windowsHide: true, env: this.sshEnv() });
       let out = '', err = '';
       const t = setTimeout(() => { p.kill(); resolve({ code: 124, stdout: out, stderr: 'timeout' }); }, timeout);
       p.stdout.on('data', (d) => (out += d));
@@ -80,7 +97,7 @@ class Vps {
   // Run a command on the VPS and save what it prints, byte for byte, in a new file.
   async fetch(cmd, file) {
     if (!this.enabled()) throw new Error('This VPS is not in Settings any more');
-    const p = spawn(this._ssh(), [...this.batchArgs(), ...this.sshArgs(), cmd], { windowsHide: true, env: this.sshEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn(this._ssh(), [...this.batchArgs(), ...this.sshArgs(), this.shell(cmd)], { windowsHide: true, env: this.sshEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
     let err = '';
     p.stderr.on('data', (d) => (err += d));
     const done = new Promise((resolve, reject) => { p.on('error', reject); p.on('close', resolve); });
@@ -123,7 +140,7 @@ class Vps {
     if (this.enabled() && this.state === 'ok' && !force) {
       // One dropped packet isn't an outage: try twice before a full check reports it down.
       for (let i = 0; i < 2; i++) {
-        if ((await this.run(this.windows() ? 'exit 0' : 'true', { timeout: 12000 })).code === 0) { this._set('ok'); return; }
+        if ((await this.run('exit 0', { timeout: 12000, raw: true })).code === 0) { this._set('ok'); return; }
       }
     }
     if (this.enabled() && (force || this.state === 'unknown')) this._set('checking');
@@ -148,13 +165,43 @@ class Vps {
 
   _down(error) { this._set('down', error); return { ok: false, state: 'down', error }; }
   async _checkWindows() {
-    const r = await this.run(WIN_CHECK);
+    const r = await this.run(WIN_CHECK, { raw: true });
     const info = facts(r.stdout);
     if (r.code !== 0 || !info.home) {
       return this._down(/not found/.test(r.stderr) && r.code === 127 ? 'This looks like a Linux server. In Settings, set its type to Linux.' : r.stderr.trim() || 'no answer from PowerShell');
     }
+    this.home = info.home.replace(/\\/g, '/');
+    this.missing = Object.keys(WIN_NEEDS).filter((k) => info[k] !== 'ok').map((k) => WIN_NEEDS[k]);
+    const c = this.cfg();
+    if (c.id && c.baseDir !== this.base()) { c.baseDir = this.base(); this.pool.store.save(); }
     this._set('ok');
     return { ok: true, state: 'ok', info };
+  }
+
+  // Why this agent can't run here, or null.
+  cant(agent) {
+    if (!this.windows()) return null;
+    if (agent === 'codex') return `Codex doesn't run on Windows servers yet: use Claude on "${this.name}"`;
+    const missing = (this.missing || []).filter((m) => agent === 'claude' || m !== WIN_NEEDS.claude);
+    return missing.length ? `"${this.name}" still needs: ${missing.join(', ')}` : null;
+  }
+
+  // Windows: the script that starts a session (tmux and ssh limit how long a command can be), and the command
+  // for `ssh -t` that opens it in psmux, or attaches if it already exists.
+  async winLaunch(rec, { exe, args, env, task }) {
+    const q = (s) => `'${String(s).replace(/['\u2018-\u201b]/g, '$&$&')}'`; // PowerShell takes curly quotes as quotes too
+    const shell = exe === 'bash';
+    const script = ['$env:PATH = "$HOME\\.aseat\\bin;$HOME\\.local\\bin;$env:PATH"', '$env:COLORTERM = "truecolor"',
+      ...Object.entries(env).map(([k, v]) => `$env:${k} = ${q(v)}`),
+      ...(shell ? [] : [`$a = @(${args.map(q).join(', ')})`,
+        ...(task ? [`$f = "$HOME\\.aseat\\${rec.id}.task"`, 'if (Test-Path $f) { $a += (Get-Content -Raw -Encoding utf8 $f); Remove-Item $f }'] : []),
+        `& ${q(exe)} @a`, 'exit $LASTEXITCODE'])].join('\r\n');
+    const r = await this.run(`umask 077; mkdir -p ~/.aseat && cat > ~/.aseat/${rec.id}.ps1`, { input: script });
+    if (r.code !== 0) return null;
+    const id = `at-${rec.id}`;
+    return `%LOCALAPPDATA%\\Programs\\psmux\\tmux.exe new-session -A -s ${id} -c "${winPath(rec.cwd).replace(/"/g, '')}" ` +
+      `"pwsh -NoLogo ${shell ? '-NoExit' : '-NoProfile'} -Command . $HOME/.aseat/${rec.id}.ps1" ` + // no quotes: psmux would pass them on
+      `; set-option -t ${id} mouse on ; set-option -t ${id} status off ; set-option -s focus-events on ; set-option -s set-clipboard on`;
   }
 
   // Before starting a VPS claude session: write its hook settings file.
@@ -170,6 +217,7 @@ class Vps {
   async installAtctl() {
     if (this.atctlInstalled) return;
     let ok = true;
+    if (this.windows()) ok = (await this.run('mkdir -p ~/.aseat/bin && cat > ~/.aseat/bin/atctl.cmd', { input: '@node "%~dp0atctl" %*\r\n' })).code === 0; // for PowerShell and cmd
     for (const name of ['atctl', 'codex-hook']) {
       const src = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'bin', name), 'utf8').replace(/\r\n/g, '\n');
       const f = `~/.aseat/bin/${name}`; // write + rename: a running session may be using the old copy
@@ -193,9 +241,11 @@ class Vps {
 
   // One long-lived ssh connection that streams hook events from all VPS sessions.
   startTail() {
-    if (!this.enabled() || this.windows() || this.tailProc || this._stopped) return;
+    if (!this.enabled() || this.tailProc || this._stopped) return;
     const p = spawn(this._ssh(), [...this.batchArgs(), ...this.sshArgs(),
-      'mkdir -p ~/.aseat && touch ~/.aseat/events.log && tail -n0 -F ~/.aseat/events.log'], { windowsHide: true, env: this.sshEnv() });
+      this.shell('mkdir -p ~/.aseat && touch ~/.aseat/events.log && ' + (this.windows()
+        ? '{ tail -n0 -F ~/.aseat/events.log & p=$!; cat > /dev/null; kill $p; }' // Windows doesn't end it with the connection: stop when stdin closes
+        : 'tail -n0 -F ~/.aseat/events.log'))], { windowsHide: true, env: this.sshEnv() });
     this.tailProc = p;
     let buf = '';
     p.stdout.setEncoding('utf8');
@@ -264,7 +314,8 @@ class VpsPool extends EventEmitter {
   get(id) { if (!this.map.has(id)) this.map.set(id, new Vps(this, id)); return this.map.get(id); }
   of(rec) { return this.get(rec.vpsId || 'vps'); } // the server a session is on
   all() { return this.configs().map((c) => this.get(c.id)); }
-  hosts() { return this.all().filter((v) => !v.windows()); } // those that can hold sessions
+  hosts() { return this.all().sort((a, b) => a.windows() - b.windows()); } // Linux first: the first one is the default
+  linux() { return this.all().filter((v) => !v.windows()); } // for the GitHub login and team hubs
   main() { return this.hosts()[0] || null; }
   many() { return this.configs().length > 1; }
   // By id, name or address, as a person or agent would type it.
@@ -275,7 +326,7 @@ class VpsPool extends EventEmitter {
   }
   // What to call a session's server: only worth a name when there are several.
   label(rec) { return rec.host === 'vps' && this.many() ? this.of(rec).name : null; }
-  states() { return this.all().map((v) => ({ id: v.id, name: v.name, state: v.state, error: v.error })); }
+  states() { return this.all().map((v) => ({ id: v.id, name: v.name, state: v.state, error: v.error, base: v.base() })); }
 
   // Add a server (no id) or change one. passwordEnc: already encrypted, left out to keep the saved one.
   // Returns { ok, id, changed } (changed: it connects differently now) or { ok: false, error }.
@@ -284,11 +335,12 @@ class VpsPool extends EventEmitter {
     if (id && !old) return { ok: false, error: 'That VPS was removed' };
     const text = (v) => String(v ?? '').replace(/[\x00-\x1f\x7f|]+/g, ' ').trim(); // | separates fields in AT_VPS_n
     host = text(host); name = text(name).slice(0, 40); key = text(key);
+    if (kind === 'windows') baseDir = bashPath(text(baseDir));
     baseDir = text(baseDir).replace(/(.)\/+$/, '$1') || BASE;
     if (!host) return { ok: false, error: 'Enter the SSH host, e.g. root@1.2.3.4' };
     if (host.startsWith('-') || /\s/.test(host)) return { ok: false, error: `"${host}" isn't an SSH host` };
     kind = kind === 'windows' ? 'windows' : 'linux';
-    if (kind === 'windows' && old && this.store.data.sessions.some((s) => s.host === 'vps' && s.vpsId === id)) return { ok: false, error: 'It has sessions, so it has to stay a Linux server' };
+    if (old && kind !== (old.kind || 'linux') && this.store.data.sessions.some((s) => s.host === 'vps' && s.vpsId === id)) return { ok: false, error: 'It has sessions, so its type can\'t change' };
     if (kind === 'windows') auth = 'key'; // only used through atvps, which can't type passwords
     const taken = (n) => list.some((c) => c !== old && c.name.toLowerCase() === n.toLowerCase());
     if (name && taken(name)) return { ok: false, error: `Another VPS is already called "${name}"` };
@@ -318,4 +370,4 @@ class VpsPool extends EventEmitter {
   stopTails() { for (const v of this.map.values()) v.stopTail(); }
 }
 
-module.exports = { Vps, VpsPool };
+module.exports = { Vps, VpsPool, winCommand, winPath, bashPath };

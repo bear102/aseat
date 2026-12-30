@@ -17,7 +17,8 @@ function timeAgo(t) {
 
 function openNotif(n) {
   api.notifs.read(n.n);
-  if (sessions.some((s) => s.id === n.sid)) select(n.sid);
+  if (n.todo && todos.some((t) => t.id === n.todo)) { tdOpen.add(n.todo); toggleTodos(true, null); }
+  else if (sessions.some((s) => s.id === n.sid)) select(n.sid);
   notifPanel?.closest('dialog')?.close();
 }
 
@@ -37,7 +38,7 @@ function drawNotifPanel() {
   for (const n of notifList.slice(0, 100)) {
     const row = el('div', `row-item notif s-${n.status}${n.read ? '' : ' unread'}`);
     const info = el('div', 'grow');
-    const label = { needs: 'needs you', done: 'done', error: 'error' }[n.status] || n.status;
+    const label = { needs: 'needs you', done: 'done', error: 'error', todo: 'to-do for you', notice: 'notice' }[n.status] || n.status;
     info.append(el('div', '', `${sessions.find((s) => s.id === n.sid)?.name || n.name} · ${label}`), el('div', 'sub', `${timeAgo(n.at)}${n.detail ? ' · ' + n.detail : ''}`));
     row.append(el('span', 'dot'), info);
     if (!sessions.some((s) => s.id === n.sid)) row.append(el('span', 'sub', '(removed)'));

@@ -94,7 +94,7 @@ class Shells {
   }
 
   async _noProgram(rec, s) {
-    if (rec.host === 'vps') return /^-?(ba|z|fi|da)?sh$/.test(s.program);
+    if (rec.host === 'vps') return /^-?(ba|z|fi|da|pw)?sh(\.exe)?$/i.test(s.program);
     const pid = this.sessions._runtime(rec.id).proc?.pid;
     const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
       `@(Get-CimInstance Win32_Process -Filter 'ParentProcessId=${+pid}' | Where-Object Name -ne 'conhost.exe').Count`], { timeout: 15000 });

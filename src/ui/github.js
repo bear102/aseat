@@ -70,7 +70,7 @@ async function openGithub() {
     box.append(field('Pushing', push), note('This is an instruction to agents started from now on, not a lock. The real limit is which repos you choose above.'));
     const vps = input('', { type: 'checkbox', checked: s.vps });
     vps.onchange = async () => { settings = await api.settings.update({ githubVps: vps.checked }); ghState = await api.github.state(); };
-    const vl = el('label', 'inline'); vl.append(vps, vpsHosts().length > 1 ? ` Use on my VPSes (all ${vpsHosts().length})` : ' Use on my VPS');
+    const vl = el('label', 'inline'); vl.append(vps, linuxHosts().length > 1 ? ` Use on my Linux VPSes (all ${linuxHosts().length})` : ' Use on my VPS');
     box.append(vl, note('Puts a login on each Linux VPS in Settings that lasts at most 8 hours; ASEAT renews it while it is open. Anyone with access to your account there could use it.'));
     if (s.vps && s.vpsState && s.vpsState !== 'ok') box.append(note(`Couldn't update the VPS: ${s.vpsState}`, 'note error'));
     const off = el('button', '', 'Disconnect');

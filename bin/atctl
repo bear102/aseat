@@ -28,6 +28,41 @@ function find(list, q) {
 const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'now' : m < 60 ? `${m}m` : `${Math.round(m / 60)}h`; };
 const cut = (s, n) => (s && s.length > n ? s.slice(0, n - 1) + '…' : s || '');
 
+// atctl todo "title" [options]: the payload for the app. Pictures in the text become attachments (att:N).
+function todoArgs(argv) {
+  const usage = (m) => { console.error(`atctl todo: ${m} (see: atctl help)`); process.exit(1); };
+  const p = { op: 'add', files: [], options: [] }, words = [], texts = [];
+  const attach = (f, base = process.cwd()) => {
+    const full = path.resolve(base, f);
+    try { if (!fs.statSync(full).isFile()) throw 0; } catch { usage(`can't read ${full}`); }
+    const i = p.files.indexOf(full);
+    return i >= 0 ? i : p.files.push(full) - 1;
+  };
+  const md = (text, base) => text.split(/(```[\s\S]*?```)/).map((part, i) => (i % 2 ? part // code stays as it is
+    : part.replace(/!\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^)\n]+))\)/g, (all, cap, a, b) => {
+      const src = (a || b).trim().replace(/\s+"[^"]*"$/, '');
+      return /^https?:/i.test(src) ? `[${cap || src}](${src})` : `![${cap}](att:${attach(src, base)})`;
+    }))).join('');
+  for (let i = 0; i < argv.length; i++) {
+    const [, f, v] = /^(--[a-z]+)=(.*)$/s.exec(argv[i]) || [null, argv[i]];
+    const val = () => { const x = v ?? argv[++i]; if (!x) usage(`${f} needs a value`); return x; };
+    if (f === '--text' || f === '-t') texts.push([val()]);
+    else if (f === '--file' || f === '-f') {
+      const file = val();
+      try { texts.push([fs.readFileSync(file === '-' ? 0 : file, 'utf8').replace(/^\uFEFF/, ''), file === '-' ? undefined : path.dirname(path.resolve(file))]); } catch (e) { usage(`can't read ${file}: ${e.message}`); }
+    }
+    else if (f === '--attach' || f === '--image' || f === '-a') attach(val());
+    else if (f === '--option' || f === '-o') p.options.push(val());
+    else if (f === '--urgent') p.urgent = true;
+    else if (f === '--notice') p.notice = true;
+    else if (/^-./.test(argv[i])) usage(`unknown option ${argv[i]}`);
+    else words.push(argv[i]);
+  }
+  p.title = words.join(' ').trim();
+  if (!p.title) usage('give it a title: atctl todo "title" [options]');
+  p.text = texts.map(([t, base]) => md(t, base)).join('\n\n');
+  return p;
+}
 function spawnArgs(argv) {
   const usage = (m) => { console.error(`atctl spawn: ${m} (see: atctl help)`); process.exit(1); };
   const p = {}, words = [];
@@ -93,7 +128,7 @@ function callApp(event, payload, wait, done) {
   ask(PIPE, undefined, (e) => {
     if (!denied(e)) return fail('ASEAT is not running');
     // Inside a sandbox (Codex): ASEAT is running, but only its message pipe can be reached.
-    if (!['ctl-send', 'ctl-reply', 'ctl-name'].includes(event)) return fail(`ASEAT is running, but this sandbox blocks "atctl ${cmd}". Run it outside the sandbox, or ask the user to. (send, reply, name, list, show and wait work in here.)`);
+    if (!['ctl-send', 'ctl-reply', 'ctl-name', 'ctl-todo'].includes(event)) return fail(`ASEAT is running, but this sandbox blocks "atctl ${cmd}". Run it outside the sandbox, or ask the user to. (send, reply, name, todo, list, show and wait work in here.)`);
     let m;
     try { m = JSON.parse(fs.readFileSync(path.join(path.dirname(file), 'msg.json'), 'utf8')); } catch { return fail('ASEAT is running, but this sandbox blocks messages to it. The user has to close and reopen the ASEAT window once.'); }
     ask(m.pipe, m.key, (e2) => fail(denied(e2) ? 'ASEAT is running, but this sandbox blocks messages to it. Run this outside the sandbox.' : 'ASEAT is not running'));
@@ -127,6 +162,19 @@ if (cmd === 'list') {
       if (r.worktree) console.log('It has its own worktree and branch, from the last commit: uncommitted changes are not in it.');
       if (r.agent === 'claude' || r.agent === 'codex') console.log(`${r.task ? '' : `Give it work: atctl send ${r.id} "..."\n`}Then: atctl wait ${r.id} && atctl reply ${r.id}   (when you no longer need it: atctl close ${r.id})`);
     }
+    process.exit(0);
+  });
+} else if (cmd === 'todo') {
+  if (!me) { console.error('atctl: todo only works inside an ASEAT session'); process.exit(1); }
+  const op = !rest.length || (rest[0] === 'list' && rest.length === 1) ? 'list' : rest[0] === 'done' && rest.length === 2 ? 'done' : 'add';
+  const p = op === 'list' ? { op } : op === 'done' ? { op, id: rest[1] } : todoArgs(rest[0] === 'add' ? rest.slice(1) : rest);
+  callApp('ctl-todo', p, op === 'add' && p.files.length ? 180000 : 15000, (r) => { // files may have to come over ssh
+    if (!r.ok) { console.error(`atctl: ${r.error}`); process.exit(1); }
+    if (op === 'add') console.log(`posted ${r.notice ? 'notice' : 'to-do'} ${r.id}${r.board ? ` on the board "${r.board}"` : ''}. ${r.notice ? '' : "The user's answer will be typed into this session. "}No longer needed: atctl todo done ${r.id}`);
+    else if (op === 'done') console.log(`took back ${r.id}`);
+    else if (!r.items.length) console.log('(no to-dos from this session)');
+    else for (const t of r.items) console.log(`${t.id} [${t.done ? (t.done.by === 'agent' ? 'taken back' : 'done') : 'open'}, ${ago(t.at)}] ${t.notice ? '(notice) ' : ''}${t.title}` +
+      t.answers.map((a) => `\n    the user: ${[a.option && `chose "${a.option}"`, a.note].filter(Boolean).join(': ')}`).join(''));
     process.exit(0);
   });
 } else if (cmd === 'name') {
@@ -222,6 +270,14 @@ if (cmd === 'list') {
   atctl output NAME [lines]   what an open terminal shows (default: the last 60 lines)
   atctl name "new name"       name your own session; it stops being named automatically
              --keep | --auto  keep the current name | name it automatically again
+  atctl todo "title" [options]   ask the user for something: it goes on their to-do list, and their answer comes back here
+      --text, -t TEXT    instructions in Markdown: steps, "- [ ]" steps to tick, code, links, ![caption](picture)
+      --file, -f FILE    instructions from a file (- for stdin); its pictures are relative to it
+      --attach, -a FILE  a picture, video or other file (repeatable)
+      --option, -o TEXT  a button with an answer to choose (repeatable)
+      --urgent           you can't go on without it      --notice   only something to know
+  atctl todo list             yours, with the user's answers
+  atctl todo done ID          take one back
   atctl close NAME            close a session you spawned (its worktree stays)
   atctl team [--all]          teammates' agents in this repo (or every repo) and their notes
   atctl note "message"        leave a note for teammates (shown to their agents in this repo)

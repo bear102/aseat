@@ -25,10 +25,11 @@
     </div>
     <div class="side-tools">
       <div class="layout-wrap">
-        <button id="btn-layout" title="Single / grid view, boards, reset pane sizes">▦ Layout ▾</button>
+        <button id="btn-layout" title="Single, grid or map view, boards, reset pane sizes">▦ Layout ▾</button>
         <div id="layoutmenu" class="menu" hidden>
           <button data-layout="single"><span>▢ Single</span><kbd></kbd></button>
           <button data-layout="grid"><span>▦ Grid</span><kbd></kbd></button>
+          <button data-layout="map" title="All boards on one canvas, as trees of who manages whom"><span>🗺 Map</span><kbd></kbd></button>
           <button id="btn-reset-sizes" title="Make all panes equal again"><span>⟲ Reset pane sizes</span></button>
           <div class="menu-sec" title="A board is a group of terminals with its own grid. Next / previous: Ctrl+Shift+PageDown / PageUp">Boards</div>
           <div id="boardmenu"></div>
@@ -39,6 +40,7 @@
       <button id="btn-git" title="Source control (Ctrl+Shift+G)">⎇ Git</button>
       <button id="btn-flow" title="Agent flow: which session messaged which, live and as a replay">⇄ Flow</button>
       <button id="btn-team" title="Team: host, join or invite teammates">👥 Team</button>
+      <button id="btn-todos" title="To-do: what agents need from you, per board (Ctrl+Shift+D)">☑ To-do</button>
       <button id="btn-history" title="Closed sessions: resume one, or copy its resume command (Ctrl+Shift+H)">🕘 History</button>
       <button id="btn-restart-all" title="Close every terminal that is running and start them all again. Agents resume their conversation.">↻ Restart all</button>
     </div>
@@ -52,10 +54,19 @@
     </div>
   </aside>
   <div id="center">
-    <main id="main"><div id="empty"><span></span> Click <b>+ New</b> (Ctrl+Shift+N)<span></span></div></main>
+    <main id="main"><div id="empty"><span></span> Click <b>+ New</b> (Ctrl+Shift+N)<span></span></div>
+      <div id="map" tabindex="-1" hidden>
+        <div id="map-world"><svg id="map-lines"></svg><svg id="map-hot"></svg></div>
+        <div id="map-live"></div>
+        <div id="map-tools"></div>
+      </div>
+      <div id="map-gutter" title="Drag to resize" hidden></div>
+      <div id="map-term-head" hidden></div>
+    </main>
     <footer id="statusbar"><div id="sb-left"></div><div id="sb-right"></div></footer>
   </div>
   <aside id="gitpanel" hidden></aside>
+  <aside id="todopanel" hidden></aside>
 
   <dialog id="dlg-new">
     <form method="dialog" id="form-new">
@@ -101,5 +112,8 @@
   <script src="paths.js"></script>
   <script src="vps.js"></script>
   <script src="flow.js"></script>
+  <script src="todos.js"></script>
+  <script src="maptree.js"></script>
+  <script src="map.js"></script>
 </body>
 </html>

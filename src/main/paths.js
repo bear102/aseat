@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const { fileURLToPath } = require('url');
 const { shq } = require('./util');
+const { bashPath } = require('./vps');
 
 const OPENS = new Set(('png jpg jpeg jfif gif webp bmp tif tiff ico svg avif heic heif mp4 m4v mov mkv webm avi wmv mpg mpeg ' +
   'mp3 wav m4a aac flac ogg oga opus wma aiff mid midi pdf docx xlsx pptx odt ods odp rtf csv epub html htm zip 7z psd').split(' '));
@@ -28,6 +29,7 @@ class Paths {
         if (/^\/[a-z]:/i.test(u.pathname)) { u.host = ''; t = fileURLToPath(u); } else t = decodeURIComponent(u.pathname);
       } catch { return null; }
     }
+    if (rec.host === 'vps' && this.vps.get?.(rec.vpsId)?.windows()) t = t.replace(/^~\\/, '~/').replace(/^(?:[a-z]:[\\/]|\.{0,2}[\\/]|[^\\/:]+\\).*/i, (m) => bashPath(m)); // C:\x -> /c/x
     const drive = /^[a-z]:[\\/]/i.test(t), onVps = rec.host === 'vps';
     if (!drive && (onVps ? !t.includes('\\') : ONVPS.test(t) && this.vps.main() && !/^\/tmp\//.test(t))) {
       const at = onVps ? { vpsId: rec.vpsId } : {}; // a PC session may mean any server: open() looks
@@ -77,7 +79,7 @@ class Paths {
         if (!r) continue;
         if (r.host === 'vps') {
           const name = path.posix.basename(r.path);
-          if (plain && (/^(\/[^/]+\/[^/]|~\/.|\.\.?\/.|file:)/.test(text) || (/[^/]\/[^/]/.test(text) && /\.[a-z]\w{0,9}$/i.test(name) && !/^[\w-]+(\.[\w-]+)*\.(com|org|net|io|dev|ai|app)\//i.test(text)))) return { i, ...r };
+          if (plain && (/^(\/[^/]+\/[^/]|~\/.|\.\.?\/.|file:|[a-z]:[\\/].)/i.test(text) || (/[^/]\/[^/]/.test(text) && /\.[a-z]\w{0,9}$/i.test(name) && !/^[\w-]+(\.[\w-]+)*\.(com|org|net|io|dev|ai|app)\//i.test(text)))) return { i, ...r };
           continue;
         }
         for (const p of new Set(bases.map((b) => this.resolve(rec, text, b)?.path))) {

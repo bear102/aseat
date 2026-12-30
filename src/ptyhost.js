@@ -63,7 +63,7 @@ function handle(m, sock) {
   switch (m.t) {
     case 'hello':
       sock.write(JSON.stringify({ t: 'hello', version: VERSION, pid: process.pid,
-        ptys: [...ptys].map(([id, x]) => ({ id, pid: x.pid, alive: x.alive, code: x.code, end: x.buf.end })) }) + '\n');
+        ptys: [...ptys].map(([id, x]) => ({ id, pid: x.pid, alive: x.alive, code: x.code, end: x.buf.end, cols: x.proc?.cols, rows: x.proc?.rows })) }) + '\n');
       break;
     case 'spawn': spawn(m, sock); break;
     case 'replay': if (p) sock.write(JSON.stringify({ t: 'replay', id: m.id, data: p.buf.since(0).data, end: p.buf.end }) + '\n'); break;

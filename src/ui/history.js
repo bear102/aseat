@@ -34,8 +34,7 @@ async function drawHistory() {
 function historyRow(e) {
   const row = el('div', 'row-item history'), info = el('div', 'grow'), top = el('div', 'h-name', e.name);
   const chip = (text, color) => { const c = el('span', 'chip', text); c.style.background = color; top.append(' ', c); };
-  const prof = profiles.find((p) => p.dir === e.profileDir);
-  if (prof && !prof.isDefault) chip(prof.name, prof.color);
+  for (const c of profileChip(e)) top.append(' ', c);
   if (e.host === 'vps') chip(vpsName(e), '#c678dd');
   if (e.agent !== 'claude') chip({ powershell: 'PS' }[e.agent] || e.agent, e.agent === 'codex' ? '#56b6c2' : '#8b949e');
   const where = el('div', 'sub', `${timeAgo(e.closedAt)} · 📁 ${e.cwd}${e.branch ? ` ⎇ ${e.branch}` : ''}${e.gone ? ' (folder is gone)' : ''}`);

@@ -4,7 +4,8 @@ const { EventEmitter } = require('events');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { vpsPrompt, peersPrompt, terminalPrompt, pathsPrompt, githubPrompt } = require('./vps-prompt');
+const { vpsPrompt, peersPrompt, terminalPrompt, pathsPrompt, githubPrompt, todoPrompt } = require('./vps-prompt');
+const { CodexBox, holds } = require('./composer');
 // Plain terminals. 'bash' is the VPS shell (runs in tmux on the server like VPS agents, so it survives disconnects).
 const AGENTS = ['claude', 'codex'];
 // Rate limits are per account: Claude and Codex limits never share a key, and each profile has its own.
@@ -122,7 +123,7 @@ class SessionManager extends EventEmitter {
     };
     // Started by another session (spawn.js): who, and the sandbox a Codex gets. Opened from the history
     // (history.js): its conversation too.
-    for (const k of ['spawnedBy', 'spawnedByName', 'spawnDepth', 'sandbox', 'sandboxNetwork', 'agentSessionId', 'transcriptPath', 'teamPrivate']) if (opts[k] != null) rec[k] = opts[k];
+    for (const k of ['spawnedBy', 'spawnedByName', 'spawnDepth', 'sandbox', 'sandboxNetwork', 'agentSessionId', 'transcriptPath', 'teamPrivate', 'managedBy', 'mapGroup']) if (opts[k] != null) rec[k] = opts[k];
     this.records().push(rec);
     // Its task. Given once, on the first launch; "awaiting" keeps the status at "starting" until it begins.
     if (opts.firstPrompt && AGENTS.includes(rec.agent)) Object.assign(this._runtime(rec.id), { firstPrompt: opts.firstPrompt, awaitingTask: true });
@@ -143,7 +144,7 @@ class SessionManager extends EventEmitter {
   // direct VPS access (atvps on PATH + instructions). Sets the VPS env vars too.
   _instructions(rec, env) {
     const st = this.store.data.settings;
-    const extra = [terminalPrompt(), pathsPrompt(rec.host), peersPrompt(!!st.teamCode)]; // VPS sessions get atctl too (installed in ~/.aseat/bin)
+    const extra = [terminalPrompt(), pathsPrompt(rec.host), peersPrompt(!!st.teamCode), todoPrompt()]; // VPS sessions get atctl too (installed in ~/.aseat/bin)
     const servers = rec.host === 'local' && st.vpsAccess !== false ? [...this.vps.configs()].sort((a, b) => (a.kind === 'windows') - (b.kind === 'windows')) : []; // the default first
     if (servers.length) {
       extra.push(vpsPrompt(servers));
@@ -152,7 +153,7 @@ class SessionManager extends EventEmitter {
       servers.forEach((c, i) => { env[`AT_VPS_${i + 1}`] = [c.name, c.host, key(c), c.baseDir, c.kind || 'linux'].join('|'); }); // for atvps --on NAME
     }
     const gh = this.github?.state();
-    if (gh?.connected && (rec.host === 'local' || gh.vps)) extra.push(githubPrompt(gh));
+    if (gh?.connected && (rec.host === 'local' || (gh.vps && !this.vps.of(rec).windows()))) extra.push(githubPrompt(gh));
     return extra.join('\n\n');
   }
 
@@ -246,7 +247,15 @@ class SessionManager extends EventEmitter {
         ' \\; set-option -s focus-events on' + // Claude Code uses focus events (and warns without them)
         ' \\; set-option -s set-clipboard on'; // programs in it can copy to the PC's clipboard (setupRemoteCopy in app.js)
       file = resolveExe('ssh');
-      fargs = ['-t', ...this.vps.of(rec).sshArgs(), tmux];
+      const server = this.vps.of(rec);
+      let launch = tmux;
+      if (server.windows()) {
+        rt.starting = true;
+        launch = await server.winLaunch(rec, { exe, args, env, task }).catch(() => null);
+        rt.starting = false;
+        if (!launch) { this._setStatus(id, 'error', `can't reach VPS (${server.host()})`); return; }
+      }
+      fargs = ['-t', ...server.sshArgs(), launch];
       cwd = process.env.USERPROFILE;
       fenv = this.vps.of(rec).sshEnv({ ...cleanEnv(), TERM: 'xterm-256color' });
     } else {
@@ -305,6 +314,7 @@ class SessionManager extends EventEmitter {
       const { proxy, data } = await this.host.reattach(p.id, p.pid);
       rt.buf = new RingBuffer();
       if (data) rt.buf.push(data);
+      if (p.cols) { rt.cols = p.cols; rt.rows = p.rows; proxy.size = `${p.cols}x${p.rows}`; }
       if (p.alive) {
         this._wire(p.id, proxy);
         const last = saved[p.id];
@@ -527,9 +537,7 @@ class SessionManager extends EventEmitter {
   }
 
   // Type a message into an agent and submit it. Enter goes separately so the message isn't one paste.
-  // Codex (paste-burst detection, needed on Windows) treats an Enter that arrives while typed text is
-  // still streaming in as a newline, and through ConPTY a long message can take well over a second
-  // to arrive. So wait until the screen has stopped changing, press Enter, and if no
+  // Codex: see _enterCodex. Others: wait until the screen has stopped changing, press Enter, and if no
   // UserPromptSubmit hook follows, press it again (Enter on an empty prompt does nothing).
   // A busy Claude sometimes swallows the first Enter, and the message then sat in its prompt until the
   // next one arrived. It fires the hook for queued messages too, so it's retried while working as well.
@@ -585,7 +593,44 @@ class SessionManager extends EventEmitter {
       if (settled || now - start >= cap) enter(2);
       else setTimeout(tick, 50);
     };
-    setTimeout(tick, Math.min(minWait, 150));
+    const byTime = () => setTimeout(tick, Math.min(minWait, 150));
+    if (codex) this._enterCodex(id, text, token, byTime); else byTime();
+  }
+
+  // Codex takes fast typing as a paste, and an Enter that arrives while it is still reading becomes part
+  // of it. On a busy PC that took over 5 s, with nothing on the screen meanwhile. So wait until the whole
+  // message is in its prompt box, press Enter, and again for as long as the message stays there. That
+  // also works while Codex is busy (a queued message sends no hook), and an open approval has no box.
+  // If the prompt box can't be read, byTime() goes by timing instead.
+  async _enterCodex(id, text, token, byTime) { // the text has just been typed
+    const rt = this._runtime(id), proc = rt.proc;
+    const mine = () => rt.submitToken === token && rt.proc === proc;
+    const start = Date.now(), screen = new CodexBox(rt);
+    let read = false, landed = 0, gone = 0, enters = 0, pressed = 0;
+    try {
+      while (mine() && Date.now() - start < 10 * 60000) {
+        await new Promise((r) => setTimeout(r, 400));
+        const box = await screen.read();
+        if (!mine()) return;
+        if (box == null) {
+          if (box === undefined && !read && Date.now() - start > 1500 && !this._mayBeAsking(id)) return byTime();
+          landed = gone = 0;
+          continue;
+        }
+        read = true;
+        if (!holds(box, text)) {
+          landed = 0;
+          // Taken once it has left the box (seen twice: the screen may be half drawn).
+          if ((enters || rt.submitSeen) && ++gone >= 2) return;
+          continue;
+        }
+        gone = 0;
+        if (++landed < 2 || this._mayBeAsking(id) || Date.now() - pressed < 2000) continue;
+        if (enters >= 10) return;
+        this.input(id, '\r');
+        enters++; pressed = Date.now();
+      }
+    } finally { screen.close(); }
   }
 
   // Fallback for a missing Stop hook: a working Claude or Codex session redraws its spinner constantly,
@@ -601,7 +646,9 @@ class SessionManager extends EventEmitter {
   resize(id, cols, rows) {
     const rt = this._runtime(id);
     rt.cols = cols; rt.rows = rows;
-    try { rt.proc?.resize(Math.max(cols, 10), Math.max(rows, 4)); } catch {}
+    if (!rt.proc || rt.proc.size === `${cols}x${rows}`) return; // even the same size makes some programs draw everything again
+    rt.proc.size = `${cols}x${rows}`;
+    try { rt.proc.resize(Math.max(cols, 10), Math.max(rows, 4)); } catch {}
   }
 
   // UI tells us which panes are on screen; returns catch-up data for newly visible ones.
@@ -611,7 +658,7 @@ class SessionManager extends EventEmitter {
     for (const id of ids) {
       const rt = this._runtime(id);
       rt.unread = false;
-      out[id] = rt.buf.since(offsets[id] ?? 0);
+      out[id] = { ...rt.buf.since(offsets[id] ?? 0), cols: rt.cols, rows: rt.rows };
     }
     this._changed();
     return out;

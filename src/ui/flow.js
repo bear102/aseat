@@ -99,8 +99,9 @@ async function openFlow() {
   const textLabel = el('label', 'inline'); textLabel.append(text, ' Show message text');
   textLabel.title = 'Turn off to show or record the board without what the messages say';
   const clear = btn('Clear history', async () => {
-    if (!confirm('Delete the whole record of messages between sessions? The sessions themselves are not affected.')) return;
+    if (!confirm('Delete the whole record of messages between sessions? The sessions themselves are not affected, but the Map layout works out who manages whom from this record.')) return;
     await api.flow.clear();
+    mapLinks = null; drawMap();
     events = []; statuses = new Map(); names = new Map(); rebuild(); goLive();
   });
   const top = el('div', 'flow-bar'); top.append(pick, liveBtn, textLabel, el('span', 'grow'), clear);

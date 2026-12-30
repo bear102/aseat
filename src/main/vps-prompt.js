@@ -9,11 +9,12 @@ function vpsPrompt(all) {
 function windowsPrompt(win) {
   const on = `atvps --on "${win[0].name}"`;
   return `## Windows servers over SSH (from ASEAT)
-This session can also use ${win.map((c) => `"${c.name}" (${c.host})`).join(', ')}: Windows, reachable over SSH only. SSH is already configured; never ask for IPs, keys or setup. Always name the server:
+This session can also use ${win.map((c) => `"${c.name}" (${c.host})`).join(', ')}: Windows, reachable over SSH. SSH is already configured; never ask for IPs, keys or setup. Always name the server:
 - \`${on} check\`: connection and tools
 - \`${on} run [-d DIR] '<PowerShell>'\`: run PowerShell there and wait for the output. Programs it starts end with the command, so keep long work running in the foreground of one \`run\`
+- \`atctl spawn --vps="${win[0].name}" "task"\`: start a Claude session there, shown in ASEAT (needs the user's Claude login on it)
 - \`${on} put LOCAL REMOTE\` / \`get REMOTE LOCAL\`: copy files (remote paths like C:/Users/me/x)
-Agent sessions, \`atvps task\`, \`claude\` and \`push\` don't work there. Deleting things, installing software, restarting it or anything outward-facing there needs the user's OK.`;
+\`atvps task\`, \`claude\` and \`push\` don't work there. Deleting things, installing software, restarting it or anything outward-facing there needs the user's OK.`;
 }
 function linuxPrompt(servers) {
   const [{ host, baseDir: base }] = servers, many = servers.length > 1;
@@ -66,4 +67,11 @@ ${push === 'allow' ? 'You may push branches and open pull requests when that is 
     : 'Ask the user before pushing, opening pull requests or issues, or creating repos, unless they told you to.'}`;
 }
 
-module.exports = { vpsPrompt, peersPrompt, terminalPrompt, pathsPrompt, githubPrompt };
+// What the user has to do goes on their to-do list (src/main/todos.js), so it isn't lost in a terminal they aren't watching.
+function todoPrompt() {
+  return `## The user's to-do list (ASEAT)
+When you need something only the user can do (a decision, a login or key, a purchase, a check on a real device, a review), post it with \`atctl todo "short title"\`: they run many sessions and may not see your terminal. Options: \`--text "..."\` or \`--file steps.md\` for instructions in Markdown (numbered steps, \`- [ ]\` steps they can tick, code blocks they can copy, links, and pictures as \`![caption](path)\`), \`--attach FILE\` for a picture, video or other file (repeatable), \`--option "A" --option "B"\` for buttons to choose from, \`--urgent\` if you're blocked, \`--notice\` for something they should know but needn't act on. For several lines, write a file and use \`--file\`. Their answer is typed into your session as \`[ASEAT to-do ID ...]\`; \`atctl todo list\` shows yours, and \`atctl todo done ID\` takes one back when it's no longer needed.
+One to-do per thing you need, with everything they need to do it. Not for progress reports, or questions they're answering in this conversation right now. Never put passwords or keys in one, or ask them to type one into a reply.`;
+}
+
+module.exports = { vpsPrompt, peersPrompt, terminalPrompt, pathsPrompt, githubPrompt, todoPrompt };
