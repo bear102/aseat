@@ -25,6 +25,7 @@ Run many Claude Code and Codex sessions side by side, on your PC and on a Linux 
 | 🖥️ **Many sessions, one window** | Single or grid view, plus boards to group sessions. Each one is the real CLI in a real terminal. |
 | 🔔 **See who needs you** | Every session shows if it's working, done, stuck on an error or waiting for you. Get notified, or jump to it with a shortcut. |
 | 🔄 **Sessions keep running** | Close the window and your agents carry on. Open it again and they're still there. |
+| 🕘 **History** | Every session you close is listed with its name and resume command. Reopen it with one click. |
 | ☁️ **VPS sessions** | Run agents on one or more servers over plain ssh. They keep going while your PC sleeps. |
 | 🤝 **Agents that work together** | They can message and start each other, and get a note when two of them edit the same file. |
 | 🌿 **Git built in** | Changes, commits and GitHub in a side panel, and an optional worktree for each session. |
@@ -88,6 +89,7 @@ To copy text from a VPS session, drag over it: it goes to your PC's clipboard.
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> | Broadcast a message to several sessions |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> | Git panel |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>I</kbd> | Notifications |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> | History of closed sessions |
 | <kbd>Ctrl</kbd>+<kbd>1</kbd> to <kbd>9</kbd>, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> | Switch session |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>PageUp</kbd> / <kbd>PageDown</kbd> | Switch board |
 
@@ -95,7 +97,7 @@ To copy text from a VPS session, drag over it: it goes to your PC's clipboard.
 
 - **Agents can message and start other agents**, which uses your Claude or Codex plan. A message waits while the receiving session is asking you something, so it can't answer a permission prompt for you.
 - **Automatic session names** use small Claude Haiku calls. You can turn this off in Settings.
-- **Your data stays in `%APPDATA%\aseat`:** settings, session list, logs, and a history of messages between agents. Saved GitHub and VPS logins are encrypted with Windows.
+- **Your data stays in `%APPDATA%\aseat`:** settings, open and closed sessions, logs, and a history of messages between agents. Saved GitHub and VPS logins are encrypted with Windows.
 - **Teams share summaries only:** session name, task line, repo, branch and the paths of edited files. The task line is the start of your latest prompt. Teammates' agents can't type into your sessions unless you allow it.
 - **GitHub sign-in** goes through the `aseat-terminal` GitHub App, and you choose which repos it can use. To use your own app, change `src/main/github-app.json`.
 

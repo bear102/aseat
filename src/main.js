@@ -23,6 +23,7 @@ const replies = require('./main/replies');
 const { Spawner } = require('./main/spawn');
 const { PtyClient } = require('./main/ptyclient');
 const { Namer } = require('./main/namer');
+const { History } = require('./main/history');
 const { Flow, USER, teamNode } = require('./main/flow');
 const { Team, normRepo, decode: decodeInvite } = require('./main/team');
 
@@ -50,6 +51,9 @@ const flow = new Flow(dataDir, sessions); // who messages whom, for the Flow boa
 flow.vpsLabel = (r) => vps.label(r);
 const codexUsage = new CodexUsage(sessions, profiles);
 const namer = new Namer({ store, sessions, hooks, vps, profiles, codexUsage, dir: dataDir }); // names sessions after their work
+const history = new History({ dir: dataDir, sessions, vps, profiles }); // closed sessions, to resume later
+sessions.on('closed', (rec, task) => history.add(rec, task));
+history.on('changed', () => send('history'));
 const ext = new Extensions(profiles);
 const git = new Git(vps, github);
 const files = new Files({ vps, trash: (p) => shell.trashItem(p) });
@@ -423,7 +427,8 @@ const h = (ch, fn) => ipcMain.handle(ch, (_e, ...a) => fn(...a));
 
 h('app:init', () => (vpsPerf.stop(), { sessions: sessions.list(), settings: store.data.settings, profiles: profiles.list(), vps: vps.states(), home: require('os').homedir() }));
 
-h('session:create', async (opts) => {
+h('session:create', createSession);
+async function createSession(opts) {
   if (opts.host === 'local') {
     clearExeCache(); // pick up tools installed since the app started
     if (!resolveExe(opts.agent)) return { ok: false, error: `${opts.agent} is not installed (not found on PATH).` +
@@ -456,8 +461,23 @@ h('session:create', async (opts) => {
   const rec = sessions.create(opts);
   refreshGit(); // learn the repo before the agent's SessionStart hook asks for team context
   return { ok: true, id: rec.id };
+}
+h('session:start', (id, cols, rows, resume) => {
+  const rec = sessions.get(id), rt = sessions.rt.get(id);
+  // "Start fresh" leaves the old conversation behind: keep it in the history.
+  if (rec && !resume && !rt?.proc && !rt?.starting && sessions.canResume(rec)) history.add(rec, rt?.task);
+  return sessions.start(id, cols, rows, { resume });
 });
-h('session:start', (id, cols, rows, resume) => sessions.start(id, cols, rows, { resume }));
+h('history:list', () => history.list());
+h('history:remove', (id) => history.remove(id));
+h('history:clear', () => history.clear());
+h('history:open', async (id) => {
+  const e = history.get(id);
+  if (!e) return { ok: false, error: 'It is no longer in the history.' };
+  const open = history.openAs(e);
+  if (open) return { ok: true, id: open.id };
+  try { return await createSession(await history.reopen(e)); } catch (err) { return { ok: false, error: err.message }; }
+});
 h('session:stop', (id) => sessions.stop(id));
 h('session:restartAll', () => sessions.restartAll());
 // { ok, error }: the session is always removed; error says why its worktree wasn't.

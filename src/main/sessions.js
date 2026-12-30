@@ -120,13 +120,14 @@ class SessionManager extends EventEmitter {
       branch: null,
       createdAt: new Date().toISOString(),
     };
-    // Started by another session (spawn.js): who, and the sandbox a Codex gets.
-    for (const k of ['spawnedBy', 'spawnedByName', 'spawnDepth', 'sandbox', 'sandboxNetwork']) if (opts[k] != null) rec[k] = opts[k];
+    // Started by another session (spawn.js): who, and the sandbox a Codex gets. Opened from the history
+    // (history.js): its conversation too.
+    for (const k of ['spawnedBy', 'spawnedByName', 'spawnDepth', 'sandbox', 'sandboxNetwork', 'agentSessionId', 'transcriptPath', 'teamPrivate']) if (opts[k] != null) rec[k] = opts[k];
     this.records().push(rec);
     // Its task. Given once, on the first launch; "awaiting" keeps the status at "starting" until it begins.
     if (opts.firstPrompt && AGENTS.includes(rec.agent)) Object.assign(this._runtime(rec.id), { firstPrompt: opts.firstPrompt, awaitingTask: true });
     this.store.save();
-    this.start(rec.id, opts.cols, opts.rows);
+    this.start(rec.id, opts.cols, opts.rows, { resume: !!opts.resume });
     return rec;
   }
 
@@ -192,6 +193,13 @@ class SessionManager extends EventEmitter {
     if (rec.agent === 'codex') return true; // id comes from Codex's own conversation log, so it exists
     if (rec.host === 'vps') return true; // can't cheaply check; claude reports if it's missing
     return !!rec.transcriptPath && fs.existsSync(rec.transcriptPath);
+  }
+
+  // For a VPS session canResume says yes to: true if its conversation is known not to be there.
+  async goneOnVps(rec) {
+    if (rec.agent !== 'claude' || !rec.transcriptPath) return false;
+    const r = await this.vps.of(rec).run(`test -e ${shq(rec.transcriptPath)} && echo yes || echo no`).catch(() => null);
+    return r?.code === 0 && r.stdout.trim() === 'no';
   }
 
   async start(id, cols, rows, { resume = false } = {}) {
@@ -638,10 +646,7 @@ class SessionManager extends EventEmitter {
       if (!this.get(id)) return true; // removed meanwhile
       let resume = this.canResume(rec);
       // canResume can't see VPS files, and claude exits at once if the conversation was never saved.
-      if (resume && rec.host === 'vps' && rec.agent === 'claude' && rec.transcriptPath) {
-        const r = await this.vps.of(rec).run(`test -e ${shq(rec.transcriptPath)} && echo yes || echo no`).catch(() => null);
-        if (r?.code === 0 && r.stdout.trim() === 'no') resume = false;
-      }
+      if (resume && rec.host === 'vps' && await this.goneOnVps(rec)) resume = false;
       // Full terminal reset: a killed agent leaves mouse mode, alternate screen etc. switched on.
       const clear = '\x1bc';
       rt.buf.push(clear);
@@ -665,7 +670,10 @@ class SessionManager extends EventEmitter {
   async remove(id) {
     await this.stop(id);
     const i = this.records().findIndex((r) => r.id === id);
-    if (i >= 0) this.records().splice(i, 1);
+    if (i >= 0) {
+      const [rec] = this.records().splice(i, 1);
+      this.emit('closed', rec, this.rt.get(id)?.task); // history.js
+    }
     this.rt.delete(id);
     this.emit('removed', id);
     if (this.store.data.usage) delete this.store.data.usage[id];

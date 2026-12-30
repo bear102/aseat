@@ -138,6 +138,10 @@ input, select { background: #1b1b1b; color: #ddd; border: 1px solid #3a3a3a; bor
 .notif:hover { background: #222; }
 .notif.unread > .grow > div:first-child { font-weight: 600; color: #fff; }
 .notif:not(.unread) { opacity: .65; }
+.history .h-name { color: #eee; }
+.history .sub { overflow-wrap: anywhere; }
+.history .h-task { white-space: nowrap; }
+.history .h-cmd { display: block; margin-top: 2px; font: 11px Consolas, monospace; color: #9ecbff; user-select: text; overflow-wrap: anywhere; }
 .pane-title { font-size: 11px; color: #999; padding: 2px 8px; background: #141414; display: none; }
 #main.grid .pane-title { display: block; }
 .pane-note { position: absolute; left: 8px; bottom: 8px; z-index: 5; max-width: calc(100% - 16px); padding: 4px 10px; border: 1px solid #333; border-radius: 4px; background: #1b1b1b; color: #ccc; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

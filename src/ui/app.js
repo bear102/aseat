@@ -1317,7 +1317,7 @@ function selectNew(id) { if (sessions.some((s) => s.id === id)) select(id); else
 
 // ---------- shortcuts ----------
 function isAppShortcut(e) {
-  if (e.ctrlKey && e.shiftKey && ['N', 'G', 'J', 'L', 'V', 'T', 'I', 'U', 'B'].includes(e.key.toUpperCase())) return true;
+  if (e.ctrlKey && e.shiftKey && ['N', 'G', 'J', 'L', 'V', 'T', 'I', 'U', 'B', 'H'].includes(e.key.toUpperCase())) return true;
   if (e.ctrlKey && !e.shiftKey && /^[1-9]$/.test(e.key)) return true;
   if (e.ctrlKey && e.key === 'Tab') return true;
   if (e.ctrlKey && e.shiftKey && !e.altKey && ['PageUp', 'PageDown'].includes(e.key)) return true;
@@ -1334,6 +1334,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.ctrlKey && e.shiftKey && k === 'I') openNotifPanel();
   else if (e.ctrlKey && e.shiftKey && k === 'U') jumpUnread();
   else if (e.ctrlKey && e.shiftKey && k === 'B') openBroadcast();
+  else if (e.ctrlKey && e.shiftKey && k === 'H') openHistory();
   else if (e.ctrlKey && e.shiftKey && k === 'L') toggleLayout();
   else if (e.ctrlKey && e.shiftKey && k === 'G') toggleGit();
   else if (e.ctrlKey && e.shiftKey && k === 'J') {           // next session that needs you

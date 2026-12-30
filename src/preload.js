@@ -50,6 +50,8 @@ contextBridge.exposeInMainWorld('api', {
   onTeamBoard: on('team:board'),
   notifs: { list: invoke('notifs:list'), read: invoke('notifs:read'), clear: invoke('notifs:clear') },
   onNotifs: on('notifs'),
+  history: { list: invoke('history:list'), open: invoke('history:open'), remove: invoke('history:remove'), clear: invoke('history:clear') },
+  onHistory: on('history'),
   flow: { load: invoke('flow:load'), clear: invoke('flow:clear') },
   onFlow: on('flow:event'),
   onUsage: on('usage'),

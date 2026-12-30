@@ -9,7 +9,7 @@
   "scripts": {
     "start": "electron .",
     "postinstall": "install-electron",
-    "test": "node --test test/submit.test.js test/vps.test.js test/worktree.test.js test/sandbox.test.js",
+    "test": "node --test test/submit.test.js test/vps.test.js test/worktree.test.js test/sandbox.test.js test/history.test.js",
     "shortcuts": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-icon.ps1 && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/shortcuts.ps1"
   },
   "devDependencies": {
