@@ -4,8 +4,6 @@
 
 # ASEAT
 
-**Another Shitty Electron Agent Terminal**
-
 Run many Claude Code and Codex sessions side by side, on your PC and on a Linux VPS,<br>and see at a glance which ones need you.
 
 ![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4) ![Node.js 22.12 or newer](https://img.shields.io/badge/Node.js-22.12%2B-5FA04E?logo=nodedotjs&logoColor=white) [![MIT license](https://img.shields.io/badge/license-MIT-d97757)](LICENSE)
