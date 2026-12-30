@@ -1,4 +1,4 @@
-# Creates "ASEAT" (Another Shitty Electron Agent Terminal) shortcuts in the Start Menu (so Windows search finds it) and on the Desktop.
+# Creates "ASEAT" shortcuts in the Start Menu (so Windows search finds it) and on the Desktop.
 # Run again any time; it overwrites the shortcuts. Usage: npm run shortcuts
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -44,7 +44,7 @@ foreach ($lnk in $targets) {
   $s.Arguments = '"' + $root + '"'
   $s.WorkingDirectory = $root
   $s.IconLocation = "$icon,0"
-  $s.Description = 'Another Shitty Electron Agent Terminal: Claude Code and Codex sessions'
+  $s.Description = 'ASEAT: Claude Code and Codex sessions'
   $s.Save()
   [Aumid]::Set($lnk, 'ASEAT')
   Write-Output "created $lnk"

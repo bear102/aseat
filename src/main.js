@@ -1,4 +1,4 @@
-﻿// ASEAT (Another Shitty Electron Agent Terminal) main process: wires the modules together and exposes them to the UI.
+﻿// ASEAT main process: wires the modules together and exposes them to the UI.
 const { app, BrowserWindow, ipcMain, dialog, Notification, shell, Menu, nativeImage, safeStorage, powerSaveBlocker, powerMonitor } = require('electron');
 const fs = require('fs');
 const path = require('path');
